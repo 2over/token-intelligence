@@ -1,4 +1,6 @@
 target/
+/mysql.local.properties
+/src/main/resources/application.yml
 pom.xml.tag
 pom.xml.releaseBackup
 pom.xml.versionsBackup
