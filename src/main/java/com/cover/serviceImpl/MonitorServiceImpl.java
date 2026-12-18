@@ -1,0 +1,174 @@
+package com.cover.serviceImpl;
+
+import com.cover.entity.FactoryScanProgress;
+import com.cover.entity.LiquidityEvent;
+import com.cover.entity.LiquidityScanProgress;
+import com.cover.entity.PoolCreated;
+import com.cover.mapper.DatabaseConnection;
+import com.cover.mapper.LiquidityMapper;
+import com.cover.mapper.PoolMapper;
+import com.cover.service.MonitorService;
+
+import java.io.IOException;
+import java.math.BigInteger;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.web3j.protocol.Web3j;
+import org.web3j.protocol.core.DefaultBlockParameter;
+import org.web3j.protocol.core.Response;
+import org.web3j.protocol.core.methods.request.EthFilter;
+import org.web3j.protocol.core.methods.response.EthLog;
+import org.web3j.protocol.core.methods.response.Log;
+import org.web3j.protocol.exceptions.ClientConnectionException;
+import org.web3j.protocol.http.HttpService;
+
+public final class MonitorServiceImpl implements MonitorService {
+    private final long chainId;
+    private final String factory;
+    private final long startBlock;
+    private final String rpcUrl;
+    private final int blocksPerQuery;
+    private final long rpcIntervalMs;
+    private final PoolMapper poolMapper = new PoolMapper();
+    private final LiquidityMapper liquidityMapper = new LiquidityMapper();
+
+    public MonitorServiceImpl(long chainId, String factory, long startBlock, String rpcUrl,
+                              int blocksPerQuery, long rpcIntervalMs) {
+        if (startBlock < 0 || blocksPerQuery <= 0 || rpcIntervalMs < 0) {
+            throw new IllegalArgumentException("Invalid monitor configuration");
+        }
+        this.chainId = chainId;
+        this.factory = factory;
+        this.startBlock = startBlock;
+        this.rpcUrl = rpcUrl;
+        this.blocksPerQuery = blocksPerQuery;
+        this.rpcIntervalMs = rpcIntervalMs;
+    }
+
+    @Override
+    public void monitor() throws Exception {
+        Web3j rpc = Web3j.build(new HttpService(rpcUrl));
+        try {
+            long chain = readChainId(rpc);
+            if (chain != chainId) throw new IllegalStateException("Expected chain " + chainId + ", got " + chain);
+            try (Connection db = DatabaseConnection.open()) {
+                poolMapper.initialize(db);
+                liquidityMapper.initialize(db);
+                long next = poolMapper.findProgress(db, chainId, factory, startBlock).nextBlock();
+                System.out.printf("BSC Uniswap V3: start=%d, next=%d, factory=%s%n", startBlock, next, factory);
+                while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        Thread.sleep(rpcIntervalMs);
+                        var block = checked(rpc.ethGetBlockByNumber(() -> "finalized", false).send(),
+                                "eth_getBlockByNumber(finalized)").getBlock();
+                        if (block == null) throw new IOException("RPC did not return a finalized block");
+                        long finalized = block.getNumber().longValueExact();
+                        while (!Thread.currentThread().isInterrupted()) {
+                            boolean scannedFactory = next <= finalized;
+                            if (scannedFactory) {
+                                long end = Math.min(next + blocksPerQuery - 1, finalized);
+                                Thread.sleep(rpcIntervalMs);
+                                List<PoolCreated> pools = readRange(rpc, next, end);
+                                poolMapper.save(db, new FactoryScanProgress(chainId, factory, startBlock, end + 1), pools);
+                                System.out.printf("Committed BSC blocks %d..%d, PoolCreated=%d%n", next, end, pools.size());
+                                next = end + 1;
+                            }
+                            // Interleave factory discovery with liquidity backfill and live scanning.
+                            boolean scannedLiquidity = scanLiquidity(rpc, db, finalized);
+                            if (!scannedFactory && !scannedLiquidity) break;
+                        }
+                    } catch (IOException | ClientConnectionException e) {
+                        System.err.printf("RPC error at block %d. Retrying in 60s. %s%n", next, e.getMessage());
+                        Thread.sleep(60_000);
+                    }
+                }
+            }
+        } finally {
+            rpc.shutdown();
+        }
+    }
+
+    private boolean scanLiquidity(Web3j rpc, Connection db, long finalized)
+            throws IOException, SQLException, InterruptedException {
+        List<LiquidityScanProgress> pending = liquidityMapper.pending(db, chainId, factory, finalized);
+        if (pending.isEmpty()) return false;
+
+        long from = pending.get(0).nextBlock();
+        long to = Math.min(from + blocksPerQuery - 1, finalized);
+        List<LiquidityScanProgress> scanned = pending.stream()
+                .filter(cursor -> cursor.nextBlock() >= from && cursor.nextBlock() <= to).toList();
+        Map<String, Long> starts = scanned.stream().collect(Collectors.toMap(
+                LiquidityScanProgress::pool, LiquidityScanProgress::nextBlock));
+        EthFilter filter = new EthFilter(DefaultBlockParameter.valueOf(BigInteger.valueOf(from)),
+                DefaultBlockParameter.valueOf(BigInteger.valueOf(to)),
+                scanned.stream().map(LiquidityScanProgress::pool).toList());
+        filter.addOptionalTopics(EventDecoder.MINT_TOPIC, EventDecoder.BURN_TOPIC);
+        Thread.sleep(rpcIntervalMs);
+        EthLog response = checked(rpc.ethGetLogs(filter).send(), "liquidity eth_getLogs " + from + ".." + to);
+        if (response.getLogs() == null) throw new IOException("RPC omitted liquidity logs");
+
+        List<LiquidityEvent> events = new ArrayList<>();
+        for (var entry : response.getLogs()) {
+            if (!(entry.get() instanceof Log log) || log.isRemoved()) {
+                throw new IllegalStateException("Unexpected liquidity log in " + from + ".." + to);
+            }
+            long height = log.getBlockNumber().longValueExact();
+            Long poolStart = starts.get(log.getAddress().toLowerCase(Locale.ROOT));
+            if (poolStart == null || height < from || height > to) {
+                throw new IllegalStateException("Liquidity log outside requested range or pool");
+            }
+            if (height >= poolStart) events.add(EventDecoder.decodeLiquidity(chainId, log));
+        }
+        List<LiquidityScanProgress> progress = scanned.stream()
+                .map(cursor -> new LiquidityScanProgress(cursor.chainId(), cursor.pool(), to + 1)).toList();
+        liquidityMapper.save(db, progress, events);
+        for (LiquidityEvent event : events) {
+            System.out.printf("%s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
+                    event.eventType(), event.pool(), event.blockNumber(), event.liquidity(),
+                    event.amount0(), event.amount1(), event.txHash());
+        }
+        return true;
+    }
+
+    private static long readChainId(Web3j rpc) throws InterruptedException {
+        while (true) {
+            try {
+                return checked(rpc.ethChainId().send(), "eth_chainId").getChainId().longValueExact();
+            } catch (IOException | ClientConnectionException e) {
+                System.err.println("Could not read chain ID. Retrying in 60s. " + e.getMessage());
+                Thread.sleep(60_000);
+            }
+        }
+    }
+
+    private List<PoolCreated> readRange(Web3j rpc, long from, long to) throws IOException {
+        EthFilter filter = new EthFilter(DefaultBlockParameter.valueOf(BigInteger.valueOf(from)),
+                DefaultBlockParameter.valueOf(BigInteger.valueOf(to)), factory);
+        filter.addSingleTopic(EventDecoder.POOL_CREATED_TOPIC);
+        EthLog response = checked(rpc.ethGetLogs(filter).send(), "eth_getLogs " + from + ".." + to);
+        if (response.getLogs() == null) throw new IOException("RPC omitted logs for blocks " + from + ".." + to);
+        List<PoolCreated> pools = new ArrayList<>();
+        for (var entry : response.getLogs()) {
+            if (!(entry.get() instanceof Log log) || log.isRemoved() || !factory.equalsIgnoreCase(log.getAddress())
+                    || log.getBlockNumber().longValueExact() < from || log.getBlockNumber().longValueExact() > to
+                    || log.getTopics().size() != 4 || !EventDecoder.POOL_CREATED_TOPIC.equalsIgnoreCase(log.getTopics().get(0))
+                    || log.getData().length() != 130) {
+                throw new IllegalStateException("Unexpected PoolCreated log in blocks " + from + ".." + to);
+            }
+            pools.add(EventDecoder.decodePoolCreated(chainId, factory, log));
+        }
+        return pools;
+    }
+
+    private static <T extends Response<?>> T checked(T response, String method) throws IOException {
+        if (response.hasError()) throw new IOException(method + " failed: " + response.getError().getMessage());
+        if (response.getResult() == null) throw new IOException(method + " returned null");
+        return response;
+    }
+}

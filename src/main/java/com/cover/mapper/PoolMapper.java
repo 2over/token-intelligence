@@ -1,43 +1,15 @@
-package com.cover;
+package com.cover.mapper;
 
-import java.io.IOException;
+import com.cover.entity.FactoryScanProgress;
+import com.cover.entity.PoolCreated;
+
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Map;
 
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
-
-final class PoolStore {
-    private PoolStore() {}
-
-    static Connection open() throws IOException, SQLException {
-        try (var input = PoolStore.class.getResourceAsStream("/application.yml")) {
-            if (input == null) {
-                throw new IOException("Missing src/main/resources/application.yml");
-            }
-            LoaderOptions options = new LoaderOptions();
-            options.setAllowDuplicateKeys(false);
-            Object config = new Yaml(new SafeConstructor(options)).load(input);
-            if (!(config instanceof Map<?, ?> settings) || !(settings.get("mysql") instanceof Map<?, ?> mysql)) {
-                throw new IOException("application.yml must contain a mysql section");
-            }
-            return DriverManager.getConnection(mysqlSetting(mysql, "url"),
-                    mysqlSetting(mysql, "username"), mysqlSetting(mysql, "password"));
-        }
-    }
-
-    private static String mysqlSetting(Map<?, ?> mysql, String key) throws IOException {
-        if (mysql.get(key) instanceof String value && !value.isBlank()) {
-            return value;
-        }
-        throw new IOException("application.yml: mysql." + key + " must be a non-empty string");
-    }
-
-    static void initialize(Connection db) throws SQLException {
+/** JDBC access to pool creation events and factory scan progress. */
+public final class PoolMapper {
+    public void initialize(Connection db) throws SQLException {
         try (var ddl = db.createStatement()) {
             ddl.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS uniswap_v3_pool_created (
@@ -60,21 +32,25 @@ final class PoolStore {
         }
     }
 
-    static long nextBlock(Connection db, long start) throws SQLException {
+    public FactoryScanProgress findProgress(Connection db, long chainId, String factory, long start)
+            throws SQLException {
         try (var query = db.prepareStatement("""
                 SELECT next_block FROM uniswap_v3_scan_progress
                 WHERE chain_id=? AND factory=? AND start_block=?
                 """)) {
-            query.setLong(1, Main.CHAIN_ID);
-            query.setString(2, Main.FACTORY);
+            query.setLong(1, chainId);
+            query.setString(2, factory);
             query.setLong(3, start);
             try (var rows = query.executeQuery()) {
-                return rows.next() ? rows.getLong(1) : start;
+                return new FactoryScanProgress(chainId, factory, start,
+                        rows.next() ? rows.getLong(1) : start);
             }
         }
     }
 
-    static void save(Connection db, long start, long next, List<PoolCreated> pools) throws SQLException {
+    public void save(Connection db, FactoryScanProgress progress, List<PoolCreated> pools)
+            throws SQLException {
+        boolean autoCommit = db.getAutoCommit();
         db.setAutoCommit(false);
         try (var insert = db.prepareStatement("""
                 INSERT INTO uniswap_v3_pool_created
@@ -86,8 +62,8 @@ final class PoolStore {
                 VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block, ?)
                 """)) {
             for (PoolCreated p : pools) {
-                insert.setLong(1, Main.CHAIN_ID);
-                insert.setString(2, Main.FACTORY);
+                insert.setLong(1, p.chainId());
+                insert.setString(2, p.factory());
                 insert.setLong(3, p.blockNumber());
                 insert.setString(4, p.blockHash());
                 insert.setString(5, p.txHash());
@@ -100,16 +76,18 @@ final class PoolStore {
                 insert.addBatch();
             }
             if (!pools.isEmpty()) insert.executeBatch();
-            checkpoint.setLong(1, Main.CHAIN_ID);
-            checkpoint.setString(2, Main.FACTORY);
-            checkpoint.setLong(3, start);
-            checkpoint.setLong(4, next);
-            checkpoint.setLong(5, next);
+            checkpoint.setLong(1, progress.chainId());
+            checkpoint.setString(2, progress.factory());
+            checkpoint.setLong(3, progress.startBlock());
+            checkpoint.setLong(4, progress.nextBlock());
+            checkpoint.setLong(5, progress.nextBlock());
             checkpoint.executeUpdate();
             db.commit();
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             db.rollback();
             throw e;
+        } finally {
+            db.setAutoCommit(autoCommit);
         }
     }
 }
