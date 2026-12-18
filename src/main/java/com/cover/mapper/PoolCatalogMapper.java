@@ -8,8 +8,27 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Locale;
 
 public final class PoolCatalogMapper {
+    public Map<String, Long> loadPoolHeights(Connection db, long chainId, String factory)
+            throws SQLException {
+        try (var query = db.prepareStatement("""
+                SELECT pool, created_block FROM uniswap_v3_pool_catalog WHERE chain_id=? AND factory=?
+                """)) {
+            query.setLong(1, chainId);
+            query.setString(2, factory);
+            Map<String, Long> pools = new HashMap<>();
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    pools.put(rows.getString("pool").toLowerCase(Locale.ROOT), rows.getLong("created_block"));
+                }
+            }
+            return pools;
+        }
+    }
     public void initialize(Connection db) throws SQLException {
         try (var ddl = db.createStatement()) {
             ddl.executeUpdate("""

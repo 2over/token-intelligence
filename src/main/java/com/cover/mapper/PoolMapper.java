@@ -63,14 +63,33 @@ public final class PoolMapper {
             throws SQLException {
         boolean autoCommit = db.getAutoCommit();
         db.setAutoCommit(false);
+        try (var checkpoint = db.prepareStatement("""
+                INSERT INTO uniswap_v3_scan_progress (chain_id, factory, start_block, next_block)
+                VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block, ?)
+                """)) {
+            saveEvents(db, pools);
+            checkpoint.setLong(1, progress.chainId());
+            checkpoint.setString(2, progress.factory());
+            checkpoint.setLong(3, progress.startBlock());
+            checkpoint.setLong(4, progress.nextBlock());
+            checkpoint.setLong(5, progress.nextBlock());
+            checkpoint.executeUpdate();
+            db.commit();
+        } catch (SQLException | RuntimeException e) {
+            db.rollback();
+            throw e;
+        } finally {
+            db.setAutoCommit(autoCommit);
+        }
+    }
+
+    /** Caller owns the transaction, including any scan checkpoint. */
+    void saveEvents(Connection db, List<PoolCreated> pools) throws SQLException {
+        if (pools.isEmpty()) return;
         try (var insert = db.prepareStatement("""
                 INSERT INTO uniswap_v3_pool_created
                 (chain_id, factory, block_number, block_hash, tx_hash, log_index, token0, token1, fee, tick_spacing, pool)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE pool=uniswap_v3_pool_created.pool
-                """);
-             var checkpoint = db.prepareStatement("""
-                INSERT INTO uniswap_v3_scan_progress (chain_id, factory, start_block, next_block)
-                VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block, ?)
                 """)) {
             for (PoolCreated p : pools) {
                 insert.setLong(1, p.chainId());
@@ -86,20 +105,8 @@ public final class PoolMapper {
                 insert.setString(11, p.pool());
                 insert.addBatch();
             }
-            if (!pools.isEmpty()) insert.executeBatch();
+            insert.executeBatch();
             catalog.saveChainLogs(db, pools);
-            checkpoint.setLong(1, progress.chainId());
-            checkpoint.setString(2, progress.factory());
-            checkpoint.setLong(3, progress.startBlock());
-            checkpoint.setLong(4, progress.nextBlock());
-            checkpoint.setLong(5, progress.nextBlock());
-            checkpoint.executeUpdate();
-            db.commit();
-        } catch (SQLException | RuntimeException e) {
-            db.rollback();
-            throw e;
-        } finally {
-            db.setAutoCommit(autoCommit);
         }
     }
 }

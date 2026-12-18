@@ -5,10 +5,11 @@ import com.cover.serviceImpl.MonitorServiceImpl;
 import com.cover.service.PoolHistoryService;
 import com.cover.serviceImpl.GraphPoolHistoryServiceImpl;
 import com.cover.serviceImpl.SqdPoolHistoryServiceImpl;
+import com.cover.serviceImpl.WebSocketMonitorServiceImpl;
 
 public final class Main {
-    // Default mode: backfill all discovered pools up to the finalized height at startup.
-    private static final boolean HISTORY_REPLAY = true;
+    // Set true to refresh the historical pool catalog.
+    private static final boolean HISTORY_REPLAY = false;
     private static final String HISTORY_SOURCE = "GRAPH"; // GRAPH or SQD
     private static final String GRAPH_SUBGRAPH_ID = "7XgdLW3bts4HktCYsu9dy8bEnuiNeZuftcuK3Aj4JXYV";
     private static final int GRAPH_PAGE_SIZE = 1_000;
@@ -22,6 +23,11 @@ public final class Main {
     // BlockRazor's public eth_getLogs endpoint accepts at most 25 blocks per request.
     private static final int BLOCKS_PER_QUERY = 25;
     private static final long RPC_INTERVAL_MS = 1_500;
+    private static final boolean WEBSOCKET_MONITOR = true;
+    private static final String WS_RPC_URL = "wss://bsc-rpc.publicnode.com";
+    // 0 = resume from the completed Graph snapshot + 1 on the first run.
+    private static final long LIVE_START_BLOCK = 0;
+    private static final long FINALIZED_POLL_MS = 5_000;
     private static final long CHAIN_ID = 56;
     private static final String FACTORY = "0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7";
 
@@ -39,8 +45,10 @@ public final class Main {
             historyService.replay();
             return;
         }
-        MonitorService monitorService = new MonitorServiceImpl(
-                CHAIN_ID, FACTORY, START_BLOCK, RPC_URL, BLOCKS_PER_QUERY, RPC_INTERVAL_MS);
+        MonitorService monitorService = WEBSOCKET_MONITOR
+                ? new WebSocketMonitorServiceImpl(CHAIN_ID, FACTORY, WS_RPC_URL, RPC_URL,
+                        LIVE_START_BLOCK, BLOCKS_PER_QUERY, RPC_INTERVAL_MS, FINALIZED_POLL_MS)
+                : new MonitorServiceImpl(CHAIN_ID, FACTORY, START_BLOCK, RPC_URL, BLOCKS_PER_QUERY, RPC_INTERVAL_MS);
         monitorService.monitor();
     }
 }

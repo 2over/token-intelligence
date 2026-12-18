@@ -96,16 +96,37 @@ public final class LiquidityMapper {
             throws SQLException {
         boolean autoCommit = db.getAutoCommit();
         db.setAutoCommit(false);
+        try (var checkpoint = db.prepareStatement("""
+                INSERT INTO uniswap_v3_liquidity_scan_progress (chain_id, pool, next_block)
+                VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block, ?)
+                """)) {
+            saveEvents(db, events);
+            for (LiquidityScanProgress cursor : progress) {
+                checkpoint.setLong(1, cursor.chainId());
+                checkpoint.setString(2, cursor.pool());
+                checkpoint.setLong(3, cursor.nextBlock());
+                checkpoint.setLong(4, cursor.nextBlock());
+                checkpoint.addBatch();
+            }
+            checkpoint.executeBatch();
+            db.commit();
+        } catch (SQLException | RuntimeException e) {
+            db.rollback();
+            throw e;
+        } finally {
+            db.setAutoCommit(autoCommit);
+        }
+    }
+
+    /** Caller owns the transaction, including any scan checkpoint. */
+    void saveEvents(Connection db, List<LiquidityEvent> events) throws SQLException {
+        if (events.isEmpty()) return;
         try (var insert = db.prepareStatement("""
                 INSERT INTO uniswap_v3_liquidity_events
                 (chain_id, pool, block_number, block_hash, tx_hash, log_index, event_type,
                  sender, owner, tick_lower, tick_upper, liquidity, amount0, amount1)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE pool=uniswap_v3_liquidity_events.pool
-                """);
-             var checkpoint = db.prepareStatement("""
-                INSERT INTO uniswap_v3_liquidity_scan_progress (chain_id, pool, next_block)
-                VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block, ?)
                 """)) {
             for (LiquidityEvent e : events) {
                 insert.setLong(1, e.chainId());
@@ -125,21 +146,7 @@ public final class LiquidityMapper {
                 insert.setString(14, e.amount1().toString());
                 insert.addBatch();
             }
-            if (!events.isEmpty()) insert.executeBatch();
-            for (LiquidityScanProgress cursor : progress) {
-                checkpoint.setLong(1, cursor.chainId());
-                checkpoint.setString(2, cursor.pool());
-                checkpoint.setLong(3, cursor.nextBlock());
-                checkpoint.setLong(4, cursor.nextBlock());
-                checkpoint.addBatch();
-            }
-            checkpoint.executeBatch();
-            db.commit();
-        } catch (SQLException | RuntimeException e) {
-            db.rollback();
-            throw e;
-        } finally {
-            db.setAutoCommit(autoCommit);
+            insert.executeBatch();
         }
     }
 }
