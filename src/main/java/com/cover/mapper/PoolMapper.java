@@ -9,41 +9,52 @@ import java.util.List;
 
 /** JDBC access to pool creation events and factory scan progress. */
 public final class PoolMapper {
+    private final PoolCatalogMapper catalog = new PoolCatalogMapper();
+
     public void initialize(Connection db) throws SQLException {
         try (var ddl = db.createStatement()) {
             ddl.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS uniswap_v3_pool_created (
+                        id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL,
                         block_number BIGINT NOT NULL, block_hash CHAR(66) NOT NULL,
                         tx_hash CHAR(66) NOT NULL, log_index BIGINT NOT NULL,
                         token0 CHAR(42) NOT NULL, token1 CHAR(42) NOT NULL,
                         fee INT UNSIGNED NOT NULL, tick_spacing INT NOT NULL, pool CHAR(42) NOT NULL,
-                        PRIMARY KEY (chain_id, tx_hash, log_index),
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uk_pool_created_log (chain_id, tx_hash, log_index),
                         INDEX by_factory_block (chain_id, factory, block_number)
                     ) ENGINE=InnoDB
                     """);
             ddl.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS uniswap_v3_scan_progress (
+                        id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL,
                         start_block BIGINT NOT NULL, next_block BIGINT NOT NULL,
-                        PRIMARY KEY (chain_id, factory, start_block)
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uk_factory_scan (chain_id, factory, start_block)
                     ) ENGINE=InnoDB
                     """);
         }
+        SchemaMigration.ensureAutoIncrementId(db, "uniswap_v3_pool_created", "uk_pool_created_log",
+                "chain_id", "tx_hash", "log_index");
+        SchemaMigration.ensureAutoIncrementId(db, "uniswap_v3_scan_progress", "uk_factory_scan",
+                "chain_id", "factory", "start_block");
+        catalog.initialize(db);
     }
 
     public FactoryScanProgress findProgress(Connection db, long chainId, String factory, long start)
             throws SQLException {
         try (var query = db.prepareStatement("""
-                SELECT next_block FROM uniswap_v3_scan_progress
+                SELECT id, next_block FROM uniswap_v3_scan_progress
                 WHERE chain_id=? AND factory=? AND start_block=?
                 """)) {
             query.setLong(1, chainId);
             query.setString(2, factory);
             query.setLong(3, start);
             try (var rows = query.executeQuery()) {
-                return new FactoryScanProgress(chainId, factory, start,
-                        rows.next() ? rows.getLong(1) : start);
+                if (!rows.next()) return new FactoryScanProgress(null, chainId, factory, start, start);
+                return new FactoryScanProgress(rows.getLong("id"), chainId, factory, start, rows.getLong("next_block"));
             }
         }
     }
@@ -76,6 +87,7 @@ public final class PoolMapper {
                 insert.addBatch();
             }
             if (!pools.isEmpty()) insert.executeBatch();
+            catalog.saveChainLogs(db, pools);
             checkpoint.setLong(1, progress.chainId());
             checkpoint.setString(2, progress.factory());
             checkpoint.setLong(3, progress.startBlock());

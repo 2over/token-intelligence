@@ -5,6 +5,7 @@ import com.cover.entity.PoolCreated;
 
 import java.math.BigInteger;
 import java.util.HexFormat;
+import java.util.List;
 
 import org.web3j.crypto.Hash;
 import org.web3j.protocol.core.methods.response.Log;
@@ -21,11 +22,15 @@ final class EventDecoder {
     private EventDecoder() {}
 
     static PoolCreated decodePoolCreated(long chainId, String factory, Log log) {
-        var topics = log.getTopics();
-        String data = log.getData().substring(2);
+        return decodePoolCreated(chainId, factory, log.getBlockNumber().longValueExact(), log.getBlockHash(),
+                log.getTransactionHash(), log.getLogIndex().longValueExact(), log.getTopics(), log.getData());
+    }
+
+    static PoolCreated decodePoolCreated(long chainId, String factory, long blockNumber, String blockHash,
+                                         String txHash, long logIndex, List<String> topics, String rawData) {
+        String data = rawData.substring(2);
         int fee = new BigInteger(topics.get(3).substring(2), 16).intValueExact();
-        return new PoolCreated(chainId, factory, log.getBlockNumber().longValueExact(),
-                log.getBlockHash(), log.getTransactionHash(), log.getLogIndex().longValueExact(),
+        return new PoolCreated(null, chainId, factory, blockNumber, blockHash, txHash, logIndex,
                 address(topics.get(1)), address(topics.get(2)), fee, signedWord(word(data, 0)),
                 address(word(data, 1)));
     }
@@ -39,7 +44,7 @@ final class EventDecoder {
         }
         String data = log.getData().substring(2);
         int offset = mint ? 1 : 0;
-        return new LiquidityEvent(chainId, log.getBlockNumber().longValueExact(), log.getBlockHash(),
+        return new LiquidityEvent(null, chainId, log.getBlockNumber().longValueExact(), log.getBlockHash(),
                 log.getTransactionHash(), log.getLogIndex().longValueExact(),
                 log.getAddress(), mint ? "MINT" : "BURN", mint ? address(word(data, 0)) : null,
                 address(topics.get(1)), signedWord(topics.get(2).substring(2)),

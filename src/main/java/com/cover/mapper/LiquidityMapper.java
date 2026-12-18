@@ -16,6 +16,7 @@ public final class LiquidityMapper {
         try (var ddl = db.createStatement()) {
             ddl.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_events (
+                        id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, pool CHAR(42) NOT NULL,
                         block_number BIGINT NOT NULL, block_hash CHAR(66) NOT NULL,
                         tx_hash CHAR(66) NOT NULL, log_index BIGINT NOT NULL,
@@ -23,25 +24,34 @@ public final class LiquidityMapper {
                         tick_lower INT NOT NULL, tick_upper INT NOT NULL,
                         liquidity DECIMAL(39,0) NOT NULL,
                         amount0 VARCHAR(78) NOT NULL, amount1 VARCHAR(78) NOT NULL,
-                        PRIMARY KEY (chain_id, tx_hash, log_index),
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uk_liquidity_log (chain_id, tx_hash, log_index),
                         INDEX by_pool_block (chain_id, pool, block_number)
                     ) ENGINE=InnoDB
                     """);
             ddl.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_scan_progress (
+                        id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, pool CHAR(42) NOT NULL,
                         next_block BIGINT NOT NULL,
-                        PRIMARY KEY (chain_id, pool)
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uk_liquidity_scan (chain_id, pool)
                     ) ENGINE=InnoDB
                     """);
+        }
+        SchemaMigration.ensureAutoIncrementId(db, "uniswap_v3_liquidity_events", "uk_liquidity_log",
+                "chain_id", "tx_hash", "log_index");
+        SchemaMigration.ensureAutoIncrementId(db, "uniswap_v3_liquidity_scan_progress", "uk_liquidity_scan",
+                "chain_id", "pool");
+        try (var ddl = db.createStatement()) {
             ddl.executeUpdate("""
                     CREATE OR REPLACE VIEW uniswap_v3_pool_liquidity_status AS
                     SELECT p.chain_id, p.pool, p.token0, p.token1, p.fee,
-                           p.block_number AS created_block, s.next_block,
+                           p.created_block, s.next_block,
                            COALESCE(e.has_added_liquidity, 0) AS has_added_liquidity,
                            COALESCE(e.has_removed_liquidity, 0) AS has_removed_liquidity,
                            COALESCE(e.net_position_liquidity, 0) AS net_position_liquidity
-                    FROM uniswap_v3_pool_created p
+                    FROM uniswap_v3_pool_catalog p
                     LEFT JOIN uniswap_v3_liquidity_scan_progress s
                         ON s.chain_id=p.chain_id AND s.pool=p.pool
                     LEFT JOIN (
@@ -60,8 +70,8 @@ public final class LiquidityMapper {
     public List<LiquidityScanProgress> pending(Connection db, long chainId, String factory,
                                                 long finalized) throws SQLException {
         try (var query = db.prepareStatement("""
-                SELECT p.pool, COALESCE(MAX(s.next_block), MIN(p.block_number)) AS next_block
-                FROM uniswap_v3_pool_created p
+                SELECT p.pool, MAX(s.id) AS id, COALESCE(MAX(s.next_block), MIN(p.created_block)) AS next_block
+                FROM uniswap_v3_pool_catalog p
                 LEFT JOIN uniswap_v3_liquidity_scan_progress s
                     ON s.chain_id=p.chain_id AND s.pool=p.pool
                 WHERE p.chain_id=? AND p.factory=?
@@ -74,8 +84,8 @@ public final class LiquidityMapper {
             List<LiquidityScanProgress> pending = new ArrayList<>();
             try (var rows = query.executeQuery()) {
                 while (rows.next()) {
-                    pending.add(new LiquidityScanProgress(chainId,
-                            rows.getString(1).toLowerCase(Locale.ROOT), rows.getLong(2)));
+                    pending.add(new LiquidityScanProgress(rows.getObject("id", Long.class), chainId,
+                            rows.getString("pool").toLowerCase(Locale.ROOT), rows.getLong("next_block")));
                 }
             }
             return pending;

@@ -75,7 +75,7 @@ public final class MonitorServiceImpl implements MonitorService {
                                 long end = Math.min(next + blocksPerQuery - 1, finalized);
                                 Thread.sleep(rpcIntervalMs);
                                 List<PoolCreated> pools = readRange(rpc, next, end);
-                                poolMapper.save(db, new FactoryScanProgress(chainId, factory, startBlock, end + 1), pools);
+                                poolMapper.save(db, new FactoryScanProgress(null, chainId, factory, startBlock, end + 1), pools);
                                 System.out.printf("Committed BSC blocks %d..%d, PoolCreated=%d%n", next, end, pools.size());
                                 next = end + 1;
                             }
@@ -126,7 +126,7 @@ public final class MonitorServiceImpl implements MonitorService {
             if (height >= poolStart) events.add(EventDecoder.decodeLiquidity(chainId, log));
         }
         List<LiquidityScanProgress> progress = scanned.stream()
-                .map(cursor -> new LiquidityScanProgress(cursor.chainId(), cursor.pool(), to + 1)).toList();
+                .map(cursor -> new LiquidityScanProgress(cursor.id(), cursor.chainId(), cursor.pool(), to + 1)).toList();
         liquidityMapper.save(db, progress, events);
         for (LiquidityEvent event : events) {
             System.out.printf("%s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
