@@ -6,6 +6,8 @@ import com.cover.service.PoolHistoryService;
 import com.cover.serviceImpl.GraphPoolHistoryServiceImpl;
 import com.cover.serviceImpl.SqdPoolHistoryServiceImpl;
 import com.cover.serviceImpl.WebSocketMonitorServiceImpl;
+import com.cover.service.LiquidityValuationService;
+import com.cover.serviceImpl.LiquidityUsdServiceImpl;
 
 public final class Main {
     // Set true to refresh the historical pool catalog.
@@ -49,6 +51,9 @@ public final class Main {
                 ? new WebSocketMonitorServiceImpl(CHAIN_ID, FACTORY, WS_RPC_URL, RPC_URL,
                         LIVE_START_BLOCK, BLOCKS_PER_QUERY, RPC_INTERVAL_MS, FINALIZED_POLL_MS)
                 : new MonitorServiceImpl(CHAIN_ID, FACTORY, START_BLOCK, RPC_URL, BLOCKS_PER_QUERY, RPC_INTERVAL_MS);
-        monitorService.monitor();
+        try (LiquidityValuationService valuation = new LiquidityUsdServiceImpl(RPC_URL)) {
+            valuation.start();
+            monitorService.monitor();
+        }
     }
 }

@@ -1,0 +1,6 @@
+ALTER TABLE uniswap_v3_liquidity_valuation
+    MODIFY COLUMN price0_usd DECIMAL(65,4) NULL,
+    MODIFY COLUMN price1_usd DECIMAL(65,4) NULL,
+    MODIFY COLUMN amount0_usd DECIMAL(65,4) NULL,
+    MODIFY COLUMN amount1_usd DECIMAL(65,4) NULL,
+    MODIFY COLUMN total_usd DECIMAL(65,4) NULL;

@@ -33,6 +33,8 @@ final class BscWebSocketClient implements WebSocket.Listener, AutoCloseable {
     private volatile long lastMessage = System.nanoTime();
     private WebSocket socket;
     private volatile String logSubscription;
+    private volatile String headSubscription;
+    private volatile long latestHead = -1;
 
     private BscWebSocketClient(Consumer<Log> logConsumer) {
         this.logConsumer = logConsumer;
@@ -51,8 +53,10 @@ final class BscWebSocketClient implements WebSocket.Listener, AutoCloseable {
             }
             client.logSubscription = client.request(2, "eth_subscribe", List.of(
                     "logs", Map.of("topics", List.of(topics)))).asText();
-            String heads = client.request(3, "eth_subscribe", List.of("newHeads")).asText();
-            if (client.logSubscription.isBlank() || heads.isBlank()) throw new IOException("Missing subscription ID");
+            client.headSubscription = client.request(3, "eth_subscribe", List.of("newHeads")).asText();
+            if (client.logSubscription.isBlank() || client.headSubscription.isBlank()) {
+                throw new IOException("Missing subscription ID");
+            }
             return client;
         } catch (IOException | InterruptedException | RuntimeException e) {
             client.close();
@@ -106,6 +110,12 @@ final class BscWebSocketClient implements WebSocket.Listener, AutoCloseable {
                     JsonNode params = value.path("params");
                     if (logSubscription != null && logSubscription.equals(params.path("subscription").asText())) {
                         logConsumer.accept(json.treeToValue(params.path("result"), Log.class));
+                    } else if (headSubscription != null
+                            && headSubscription.equals(params.path("subscription").asText())) {
+                        String number = params.path("result").path("number").asText();
+                        if (!number.matches("(?i)0x[0-9a-f]+")) throw new IOException("Invalid newHeads block number");
+                        latestHead = new BigInteger(number.substring(2), 16).longValueExact();
+                        System.out.printf("[WS HEAD 新区块] 最新接收区块高度=%d%n", latestHead);
                     }
                 }
             }
@@ -134,6 +144,10 @@ final class BscWebSocketClient implements WebSocket.Listener, AutoCloseable {
         if (System.nanoTime() - lastMessage > Duration.ofSeconds(45).toNanos()) {
             throw new IOException("No WebSocket notifications for 45 seconds");
         }
+    }
+
+    long latestHead() {
+        return latestHead;
     }
 
     private void fail(Throwable error) {

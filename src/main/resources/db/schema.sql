@@ -12,6 +12,28 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_pool_created (
                         INDEX by_factory_block (chain_id, factory, block_number)
                     ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_valuation (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    chain_id BIGINT NOT NULL,
+    tx_hash CHAR(66) NOT NULL,
+    log_index BIGINT NOT NULL,
+    event_timestamp BIGINT NULL,
+    price0_usd DECIMAL(65,4) NULL,
+    price1_usd DECIMAL(65,4) NULL,
+    amount0_usd DECIMAL(65,4) NULL,
+    amount1_usd DECIMAL(65,4) NULL,
+    total_usd DECIMAL(65,4) NULL,
+    status VARCHAR(16) NOT NULL,
+    price_data JSON NULL,
+    message VARCHAR(500) NOT NULL,
+    next_retry_time DATETIME(3) NULL,
+    create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_liquidity_valuation (chain_id, tx_hash, log_index),
+    INDEX by_valuation_retry (status, next_retry_time)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS uniswap_v3_scan_progress (
                         id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL,
@@ -110,3 +132,14 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_live_scan_progress (
                         update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id), UNIQUE KEY uk_live_scan (chain_id, factory)
                     ) ENGINE=InnoDB;
+
+CREATE OR REPLACE VIEW uniswap_v3_liquidity_usd_details AS
+SELECT e.id, e.chain_id, e.pool, e.event_type, e.block_number, e.tx_hash, e.log_index,
+       e.liquidity, e.amount0, e.amount1, p.token0, p.token1, v.event_timestamp,
+       v.price0_usd, v.price1_usd, v.amount0_usd, v.amount1_usd, v.total_usd,
+       COALESCE(v.status, 'WAITING') AS valuation_status, v.message, v.price_data,
+       e.create_time, e.update_time
+FROM uniswap_v3_liquidity_events e
+JOIN uniswap_v3_pool_catalog p ON p.chain_id=e.chain_id AND p.pool=e.pool
+LEFT JOIN uniswap_v3_liquidity_valuation v
+  ON v.chain_id=e.chain_id AND v.tx_hash=e.tx_hash AND v.log_index=e.log_index;

@@ -35,6 +35,16 @@ final class DatabaseSchema {
             }
         }
         run(session, "/db/schema.sql");
+        boolean migrateUsdScale = false;
+        try (var columns = session.getConnection().getMetaData().getColumns(
+                session.getConnection().getCatalog(), null, "uniswap_v3_liquidity_valuation", null)) {
+            while (columns.next()) {
+                if (columns.getString("COLUMN_NAME").endsWith("_usd") && columns.getInt("DECIMAL_DIGITS") != 4) {
+                    migrateUsdScale = true;
+                }
+            }
+        }
+        if (migrateUsdScale) run(session, "/db/liquidity-usd-scale.sql");
         session.commit(true);
         initialized = true;
     }

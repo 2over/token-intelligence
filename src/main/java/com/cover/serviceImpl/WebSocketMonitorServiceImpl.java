@@ -87,6 +87,11 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
                     while (!Thread.currentThread().isInterrupted()) {
                         ws.checkConnection();
                         long finalized = finalizedHeight(rpc);
+                        System.out.printf("[LIVE STATUS 监听进度] 最新接收高度=%s, 本轮最终确认目标=%d,"
+                                        + " 已处理入库高度=%d, 本轮待补扫区块数=%d%n",
+                                ws.latestHead() < 0 ? "等待新区块通知" : Long.toString(ws.latestHead()),
+                                finalized, progress.nextBlock() - 1,
+                                Math.max(0, finalized - progress.nextBlock() + 1));
                         while (progress.nextBlock() <= finalized && !Thread.currentThread().isInterrupted()) {
                             ws.checkConnection();
                             long from = progress.nextBlock();
@@ -100,8 +105,10 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
                                         pool.pool(), pool.blockNumber(), pool.txHash());
                             }
                             for (LiquidityEvent event : batch.events()) print("FINALIZED", event);
-                            System.out.printf("Live committed blocks %d..%d, PoolCreated=%d, Mint/Burn=%d, trackedPools=%d%n",
-                                    from, to, batch.pools().size(), batch.events().size(), known.size());
+                            System.out.printf("[入库成功] 区块范围=%d..%d, 新建池事件数=%d, 添加/撤销流动性事件数=%d,"
+                                            + " 监控池数量=%d, 本轮最终确认目标=%d, 本轮待补扫区块数=%d%n",
+                                    from, to, batch.pools().size(), batch.events().size(), known.size(),
+                                    finalized, Math.max(0, finalized - to));
                             Thread.sleep(rpcIntervalMs);
                         }
                         Thread.sleep(finalizedPollMs);
