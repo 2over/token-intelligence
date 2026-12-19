@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_pool_created (
                         tx_hash CHAR(66) NOT NULL, log_index BIGINT NOT NULL,
                         token0 CHAR(42) NOT NULL, token1 CHAR(42) NOT NULL,
                         fee INT UNSIGNED NOT NULL, tick_spacing INT NOT NULL, pool CHAR(42) NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_pool_created_log (chain_id, tx_hash, log_index),
                         INDEX by_factory_block (chain_id, factory, block_number)
@@ -14,6 +16,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_scan_progress (
                         id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL,
                         start_block BIGINT NOT NULL, next_block BIGINT NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_factory_scan (chain_id, factory, start_block)
                     ) ENGINE=InnoDB;
@@ -24,6 +28,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_pool_catalog (
                         token0 CHAR(42) NOT NULL, token1 CHAR(42) NOT NULL, fee INT UNSIGNED NOT NULL,
                         created_block BIGINT NOT NULL, tick_spacing INT NULL,
                         source VARCHAR(16) NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_pool_catalog (chain_id, factory, pool),
                         INDEX by_created_block (chain_id, factory, created_block)
@@ -36,6 +42,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_graph_import_progress (
                         snapshot_hash CHAR(66) NOT NULL, last_pool VARCHAR(42) NOT NULL,
                         loaded_count BIGINT NOT NULL, expected_count BIGINT NOT NULL,
                         completed BOOLEAN NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_graph_import (chain_id, factory, subgraph_id)
                     ) ENGINE=InnoDB;
@@ -59,6 +67,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_events (
                         tick_lower INT NOT NULL, tick_upper INT NOT NULL,
                         liquidity DECIMAL(39,0) NOT NULL,
                         amount0 VARCHAR(78) NOT NULL, amount1 VARCHAR(78) NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_liquidity_log (chain_id, tx_hash, log_index),
                         INDEX by_pool_block (chain_id, pool, block_number)
@@ -68,6 +78,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_scan_progress (
                         id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, pool CHAR(42) NOT NULL,
                         next_block BIGINT NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_liquidity_scan (chain_id, pool)
                     ) ENGINE=InnoDB;
@@ -94,5 +106,7 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_live_scan_progress (
                         id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL,
                         start_block BIGINT NOT NULL, next_block BIGINT NOT NULL,
+                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id), UNIQUE KEY uk_live_scan (chain_id, factory)
                     ) ENGINE=InnoDB;

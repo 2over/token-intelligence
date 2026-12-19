@@ -21,7 +21,7 @@ final class LiveScanStore {
             start = snapshot + 1;
         }
         try {
-            mapper.create(new LiveScanProgress(null, chainId, factory, start, start));
+            mapper.create(new LiveScanProgress(null, chainId, factory, start, start, null, null));
             session.commit();
         } catch (RuntimeException e) {
             session.rollback();
@@ -39,7 +39,7 @@ final class LiveScanStore {
                 throw new SQLException("Live cursor changed by another process");
             }
             session.commit();
-            return new LiveScanProgress(progress.id(), progress.chainId(), progress.factory(), progress.startBlock(), next);
+            return new LiveScanProgress(progress.id(), progress.chainId(), progress.factory(), progress.startBlock(), next, null, null);
         } catch (SQLException | RuntimeException e) {
             session.rollback();
             throw e;

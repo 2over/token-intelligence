@@ -8,7 +8,7 @@ import java.util.List;
 @Mapper
 public interface FactoryScanProgressMapper extends BaseMapper<FactoryScanProgress> {
     @Select("""
-            SELECT id,chain_id,factory,start_block,next_block
+            SELECT id,chain_id,factory,start_block,next_block,create_time,update_time
             FROM uniswap_v3_scan_progress
             WHERE chain_id=#{chainId} AND factory=#{factory} AND start_block=#{start}
             """)

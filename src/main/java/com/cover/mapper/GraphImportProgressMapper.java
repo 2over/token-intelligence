@@ -9,7 +9,7 @@ import java.util.List;
 public interface GraphImportProgressMapper extends BaseMapper<GraphImportProgress> {
     @Select("""
             SELECT id,chain_id,factory,subgraph_id,deployment,snapshot_block,snapshot_hash,last_pool,loaded_count,
-                expected_count,completed
+                expected_count,completed,create_time,update_time
             FROM uniswap_v3_graph_import_progress
             WHERE chain_id=#{chainId} AND factory=#{factory} AND subgraph_id=#{subgraphId}
             """)

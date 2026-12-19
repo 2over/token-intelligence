@@ -55,7 +55,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
             while (next <= finalized && !Thread.currentThread().isInterrupted()) {
                 long to = Math.min(next + blocksPerQuery - 1L, finalized);
                 Batch batch = readBatch(next, to);
-                mapper.save(db, new FactoryScanProgress(null, chainId, factory, startBlock, batch.nextBlock()), batch.pools());
+                mapper.save(db, new FactoryScanProgress(null, chainId, factory, startBlock, batch.nextBlock(), null, null), batch.pools());
                 totalEvents += batch.pools().size();
                 System.out.printf("SQD committed blocks %d..%d, PoolCreated=%d, totalThisRun=%d%n",
                         next, batch.nextBlock() - 1, batch.pools().size(), totalEvents);

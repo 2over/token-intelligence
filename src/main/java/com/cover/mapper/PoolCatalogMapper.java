@@ -25,7 +25,7 @@ public interface PoolCatalogMapper extends BaseMapper<PoolCatalog> {
     int upsertChainLog(@Param("e") PoolCatalog e);
 
     @Select("""
-            SELECT id,chain_id,factory,pool,token0,token1,fee,created_block,tick_spacing,source
+            SELECT id,chain_id,factory,pool,token0,token1,fee,created_block,tick_spacing,source,create_time,update_time
             FROM uniswap_v3_pool_catalog
             WHERE chain_id=#{chainId} AND factory=#{factory}
             """)

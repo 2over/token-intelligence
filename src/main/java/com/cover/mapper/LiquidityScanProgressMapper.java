@@ -9,7 +9,7 @@ import java.util.List;
 public interface LiquidityScanProgressMapper extends BaseMapper<LiquidityScanProgress> {
     @Select("""
             SELECT MAX(s.id) AS id,#{chainId} AS chain_id,p.pool, COALESCE(MAX(s.next_block),
-                MIN(p.created_block)) AS next_block
+                MIN(p.created_block)) AS next_block, MAX(s.create_time) AS create_time, MAX(s.update_time) AS update_time
             FROM uniswap_v3_pool_catalog p
             LEFT JOIN uniswap_v3_liquidity_scan_progress s ON s.chain_id=p.chain_id AND s.pool=p.pool
             WHERE p.chain_id=#{chainId} AND p.factory=#{factory}

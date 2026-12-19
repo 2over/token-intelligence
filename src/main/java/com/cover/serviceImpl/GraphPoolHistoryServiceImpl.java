@@ -95,7 +95,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                 String last = completed ? progress.lastPool() : pools.get(pools.size() - 1).pool();
                 var next = new GraphImportProgress(progress.id(), chainId, factory, subgraphId, progress.deployment(),
                         progress.snapshotBlock(), progress.snapshotHash(), last, loaded,
-                        progress.expectedCount(), completed);
+                        progress.expectedCount(), completed, null, null);
                 catalog.savePage(db, progress, next, pools);
                 progress = next;
                 System.out.printf("Graph committed %d pools, total=%d/%d%n", pools.size(),
@@ -127,7 +127,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
         verifyGraphHash(meta.path("block"), canonicalHash);
         return new GraphImportProgress(null, chainId, factory, subgraphId, text(meta, "deployment"),
                 block, canonicalHash, "", 0,
-                number(factories.get(0), "poolCount"), false);
+                number(factories.get(0), "poolCount"), false, null, null);
     }
 
     private List<PoolCatalog> page(String apiKey, GraphImportProgress progress) throws IOException, InterruptedException {
@@ -159,7 +159,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                 throw new IOException("Graph pool page contains invalid or unordered entries");
             }
             pools.add(new PoolCatalog(null, chainId, factory, pool, address(row.path("token0"), "id"),
-                    address(row.path("token1"), "id"), (int) fee, created, null, "THE_GRAPH"));
+                    address(row.path("token1"), "id"), (int) fee, created, null, "THE_GRAPH", null, null));
             last = pool;
         }
         return pools;

@@ -5,6 +5,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.HashSet;
 import org.apache.ibatis.jdbc.ScriptRunner;
 import org.apache.ibatis.session.SqlSession;
 
@@ -23,12 +24,14 @@ final class DatabaseSchema {
             try (var columns = session.getConnection().getMetaData().getColumns(
                     session.getConnection().getCatalog(), null, table, null)) {
                 boolean exists = false;
-                boolean hasId = false;
+                var fields = new HashSet<String>();
                 while (columns.next()) {
                     exists = true;
-                    hasId |= "id".equalsIgnoreCase(columns.getString("COLUMN_NAME"));
+                    fields.add(columns.getString("COLUMN_NAME").toLowerCase(java.util.Locale.ROOT));
                 }
-                if (exists && !hasId) run(session, "/db/" + table + "-id.sql");
+                if (exists && !fields.contains("id")) run(session, "/db/" + table + "-id.sql");
+                if (exists && !fields.contains("create_time")) run(session, "/db/" + table + "-create_time.sql");
+                if (exists && !fields.contains("update_time")) run(session, "/db/" + table + "-update_time.sql");
             }
         }
         run(session, "/db/schema.sql");

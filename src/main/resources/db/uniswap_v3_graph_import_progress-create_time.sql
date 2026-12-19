@@ -1,0 +1,1 @@
+ALTER TABLE uniswap_v3_graph_import_progress ADD COLUMN create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3);

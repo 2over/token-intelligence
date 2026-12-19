@@ -32,7 +32,7 @@ final class EventDecoder {
         int fee = new BigInteger(topics.get(3).substring(2), 16).intValueExact();
         return new PoolCreated(null, chainId, factory, blockNumber, blockHash, txHash, logIndex,
                 address(topics.get(1)), address(topics.get(2)), fee, signedWord(word(data, 0)),
-                address(word(data, 1)));
+                address(word(data, 1)), null, null);
     }
 
     static LiquidityEvent decodeLiquidity(long chainId, Log log) {
@@ -49,7 +49,7 @@ final class EventDecoder {
                 log.getAddress(), mint ? "MINT" : "BURN", mint ? address(word(data, 0)) : null,
                 address(topics.get(1)), signedWord(topics.get(2).substring(2)),
                 signedWord(topics.get(3).substring(2)), unsigned(data, offset),
-                unsigned(data, offset + 1), unsigned(data, offset + 2));
+                unsigned(data, offset + 1), unsigned(data, offset + 2), null, null);
     }
 
     private static String word(String data, int index) {
