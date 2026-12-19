@@ -4,14 +4,14 @@ import com.cover.entity.FactoryScanProgress;
 import com.cover.entity.LiquidityEvent;
 import com.cover.entity.LiquidityScanProgress;
 import com.cover.entity.PoolCreated;
-import com.cover.mapper.DatabaseConnection;
-import com.cover.mapper.LiquidityMapper;
-import com.cover.mapper.PoolMapper;
+import com.cover.config.DatabaseSession;
+
+
 import com.cover.service.MonitorService;
 
 import java.io.IOException;
 import java.math.BigInteger;
-import java.sql.Connection;
+import org.apache.ibatis.session.SqlSession;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,8 +35,8 @@ public final class MonitorServiceImpl implements MonitorService {
     private final String rpcUrl;
     private final int blocksPerQuery;
     private final long rpcIntervalMs;
-    private final PoolMapper poolMapper = new PoolMapper();
-    private final LiquidityMapper liquidityMapper = new LiquidityMapper();
+    private final PoolStore poolMapper = new PoolStore();
+    private final LiquidityStore liquidityMapper = new LiquidityStore();
 
     public MonitorServiceImpl(long chainId, String factory, long startBlock, String rpcUrl,
                               int blocksPerQuery, long rpcIntervalMs) {
@@ -57,7 +57,7 @@ public final class MonitorServiceImpl implements MonitorService {
         try {
             long chain = readChainId(rpc);
             if (chain != chainId) throw new IllegalStateException("Expected chain " + chainId + ", got " + chain);
-            try (Connection db = DatabaseConnection.open()) {
+            try (SqlSession db = DatabaseSession.open()) {
                 poolMapper.initialize(db);
                 liquidityMapper.initialize(db);
                 long next = poolMapper.findProgress(db, chainId, factory, startBlock).nextBlock();
@@ -94,7 +94,7 @@ public final class MonitorServiceImpl implements MonitorService {
         }
     }
 
-    private boolean scanLiquidity(Web3j rpc, Connection db, long finalized)
+    private boolean scanLiquidity(Web3j rpc, SqlSession db, long finalized)
             throws IOException, SQLException, InterruptedException {
         List<LiquidityScanProgress> pending = liquidityMapper.pending(db, chainId, factory, finalized);
         if (pending.isEmpty()) return false;

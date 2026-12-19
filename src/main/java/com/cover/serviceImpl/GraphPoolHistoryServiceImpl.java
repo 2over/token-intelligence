@@ -3,10 +3,10 @@ package com.cover.serviceImpl;
 import com.cover.config.ApplicationConfig;
 import com.cover.entity.GraphImportProgress;
 import com.cover.entity.PoolCatalog;
-import com.cover.mapper.DatabaseConnection;
-import com.cover.mapper.LiquidityMapper;
-import com.cover.mapper.PoolCatalogMapper;
-import com.cover.mapper.PoolMapper;
+import com.cover.config.DatabaseSession;
+
+
+
 import com.cover.service.PoolHistoryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,7 +36,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
     private final int pageSize;
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
-    private final PoolCatalogMapper catalog = new PoolCatalogMapper();
+    private final PoolCatalogStore catalog = new PoolCatalogStore();
 
     public GraphPoolHistoryServiceImpl(long chainId, String factory, String subgraphId, String rpcUrl, int pageSize) {
         if (pageSize < 1 || pageSize > 1000 || !subgraphId.matches("[A-Za-z0-9]+")) {
@@ -59,9 +59,9 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
         long finalized = readFinalizedHeight();
         long target = Math.min(indexed, finalized);
 
-        try (var db = DatabaseConnection.open()) {
-            new PoolMapper().initialize(db);
-            new LiquidityMapper().initialize(db);
+        try (var db = DatabaseSession.open()) {
+            new PoolStore().initialize(db);
+            new LiquidityStore().initialize(db);
             GraphImportProgress progress = catalog.findProgress(db, chainId, factory, subgraphId);
             if (progress == null || progress.completed() && progress.snapshotBlock() < target) {
                 progress = snapshot(apiKey, target);

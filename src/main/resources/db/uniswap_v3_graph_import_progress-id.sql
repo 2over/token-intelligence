@@ -1,0 +1,1 @@
+ALTER TABLE uniswap_v3_graph_import_progress ADD COLUMN id BIGINT NOT NULL AUTO_INCREMENT FIRST, DROP PRIMARY KEY, ADD PRIMARY KEY (id), ADD UNIQUE KEY uk_graph_import (chain_id, factory, subgraph_id);

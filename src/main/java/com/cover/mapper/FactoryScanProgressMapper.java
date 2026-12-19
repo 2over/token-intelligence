@@ -1,0 +1,24 @@
+package com.cover.mapper;
+
+import com.cover.entity.*;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.*;
+import java.util.List;
+
+@Mapper
+public interface FactoryScanProgressMapper extends BaseMapper<FactoryScanProgress> {
+    @Select("""
+            SELECT id,chain_id,factory,start_block,next_block
+            FROM uniswap_v3_scan_progress
+            WHERE chain_id=#{chainId} AND factory=#{factory} AND start_block=#{start}
+            """)
+    FactoryScanProgress find(@Param("chainId") long chainId, @Param("factory") String factory, @Param("start") long start);
+
+    @Insert("""
+            INSERT INTO uniswap_v3_scan_progress (chain_id,factory,start_block,next_block)
+            VALUES (#{e.chainId},#{e.factory},#{e.startBlock},#{e.nextBlock})
+            ON DUPLICATE KEY UPDATE next_block=GREATEST(next_block,#{e.nextBlock})
+            """)
+    int upsert(@Param("e") FactoryScanProgress e);
+
+}

@@ -3,9 +3,9 @@ package com.cover.serviceImpl;
 import com.cover.entity.LiquidityEvent;
 import com.cover.entity.LiveScanProgress;
 import com.cover.entity.PoolCreated;
-import com.cover.mapper.DatabaseConnection;
-import com.cover.mapper.LiveScanMapper;
-import com.cover.mapper.PoolCatalogMapper;
+import com.cover.config.DatabaseSession;
+
+
 import com.cover.service.MonitorService;
 import org.web3j.protocol.Web3j;
 import org.web3j.protocol.core.Request;
@@ -18,7 +18,7 @@ import org.web3j.utils.Numeric;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.http.HttpClient;
-import java.sql.Connection;
+import org.apache.ibatis.session.SqlSession;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,8 +43,8 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     private final int blocksPerQuery;
     private final long rpcIntervalMs;
     private final long finalizedPollMs;
-    private final LiveScanMapper mapper = new LiveScanMapper();
-    private final PoolCatalogMapper catalog = new PoolCatalogMapper();
+    private final LiveScanStore mapper = new LiveScanStore();
+    private final PoolCatalogStore catalog = new PoolCatalogStore();
     private final HttpClient wsHttp = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
 
     public WebSocketMonitorServiceImpl(long chainId, String factory, String wsUrl, String rpcUrl,
@@ -67,7 +67,7 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     public void monitor() throws Exception {
         HttpService service = new HttpService(rpcUrl);
         Web3j rpc = Web3j.build(service);
-        try (Connection db = DatabaseConnection.open()) {
+        try (SqlSession db = DatabaseSession.open()) {
             var id = rpc.ethChainId().send();
             if (id.hasError() || id.getResult() == null || id.getChainId().longValueExact() != chainId) {
                 throw new IOException("HTTP RPC must be on chain " + chainId);

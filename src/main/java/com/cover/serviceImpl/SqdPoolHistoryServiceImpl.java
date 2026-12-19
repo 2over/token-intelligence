@@ -2,8 +2,8 @@ package com.cover.serviceImpl;
 
 import com.cover.entity.FactoryScanProgress;
 import com.cover.entity.PoolCreated;
-import com.cover.mapper.DatabaseConnection;
-import com.cover.mapper.PoolMapper;
+import com.cover.config.DatabaseSession;
+
 import com.cover.service.PoolHistoryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,7 +26,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
     private final long startBlock;
     private final String portalUrl;
     private final int blocksPerQuery;
-    private final PoolMapper mapper = new PoolMapper();
+    private final PoolStore mapper = new PoolStore();
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(20)).build();
@@ -47,7 +47,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
     public void replay() throws Exception {
         // Pin the end height once, so a historical run has a definite completion point.
         long finalized = requiredLong(json.readTree(send(request("/finalized-head").GET().build())), "number");
-        try (var db = DatabaseConnection.open()) {
+        try (var db = DatabaseSession.open()) {
             mapper.initialize(db);
             long next = mapper.findProgress(db, chainId, factory, startBlock).nextBlock();
             long totalEvents = 0;
