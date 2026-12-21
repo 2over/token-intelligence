@@ -13,7 +13,7 @@ final class PoolCatalogStore {
     Map<String, Long> loadPoolHeights(SqlSession session, long chainId, String factory) {
         Map<String, Long> pools = new HashMap<>();
         for (var pool : session.getMapper(PoolCatalogMapper.class).findPools(chainId, factory)) {
-            pools.put(pool.pool().toLowerCase(Locale.ROOT), pool.createdBlock());
+            pools.put(pool.getPool().toLowerCase(Locale.ROOT), pool.getCreatedBlock());
         }
         return pools;
     }

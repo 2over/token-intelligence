@@ -49,7 +49,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
         long finalized = requiredLong(json.readTree(send(request("/finalized-head").GET().build())), "number");
         try (var db = DatabaseSession.open()) {
             mapper.initialize(db);
-            long next = mapper.findProgress(db, chainId, factory, startBlock).nextBlock();
+            long next = mapper.findProgress(db, chainId, factory, startBlock).getNextBlock();
             long totalEvents = 0;
             System.out.printf("SQD BSC PoolCreated: start=%d, next=%d, finalized=%d%n", startBlock, next, finalized);
             while (next <= finalized && !Thread.currentThread().isInterrupted()) {

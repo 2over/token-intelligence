@@ -60,7 +60,7 @@ public final class MonitorServiceImpl implements MonitorService {
             try (SqlSession db = DatabaseSession.open()) {
                 poolMapper.initialize(db);
                 liquidityMapper.initialize(db);
-                long next = poolMapper.findProgress(db, chainId, factory, startBlock).nextBlock();
+                long next = poolMapper.findProgress(db, chainId, factory, startBlock).getNextBlock();
                 System.out.printf("BSC Uniswap V3: start=%d, next=%d, factory=%s%n", startBlock, next, factory);
                 while (!Thread.currentThread().isInterrupted()) {
                     try {
@@ -99,15 +99,15 @@ public final class MonitorServiceImpl implements MonitorService {
         List<LiquidityScanProgress> pending = liquidityMapper.pending(db, chainId, factory, finalized);
         if (pending.isEmpty()) return false;
 
-        long from = pending.get(0).nextBlock();
+        long from = pending.get(0).getNextBlock();
         long to = Math.min(from + blocksPerQuery - 1, finalized);
         List<LiquidityScanProgress> scanned = pending.stream()
-                .filter(cursor -> cursor.nextBlock() >= from && cursor.nextBlock() <= to).toList();
+                .filter(cursor -> cursor.getNextBlock() >= from && cursor.getNextBlock() <= to).toList();
         Map<String, Long> starts = scanned.stream().collect(Collectors.toMap(
-                LiquidityScanProgress::pool, LiquidityScanProgress::nextBlock));
+                LiquidityScanProgress::getPool, LiquidityScanProgress::getNextBlock));
         EthFilter filter = new EthFilter(DefaultBlockParameter.valueOf(BigInteger.valueOf(from)),
                 DefaultBlockParameter.valueOf(BigInteger.valueOf(to)),
-                scanned.stream().map(LiquidityScanProgress::pool).toList());
+                scanned.stream().map(LiquidityScanProgress::getPool).toList());
         filter.addOptionalTopics(EventDecoder.MINT_TOPIC, EventDecoder.BURN_TOPIC);
         Thread.sleep(rpcIntervalMs);
         EthLog response = checked(rpc.ethGetLogs(filter).send(), "liquidity eth_getLogs " + from + ".." + to);
@@ -126,12 +126,12 @@ public final class MonitorServiceImpl implements MonitorService {
             if (height >= poolStart) events.add(EventDecoder.decodeLiquidity(chainId, log));
         }
         List<LiquidityScanProgress> progress = scanned.stream()
-                .map(cursor -> new LiquidityScanProgress(cursor.id(), cursor.chainId(), cursor.pool(), to + 1, null, null)).toList();
+                .map(cursor -> new LiquidityScanProgress(cursor.getId(), cursor.getChainId(), cursor.getPool(), to + 1, null, null)).toList();
         liquidityMapper.save(db, progress, events);
         for (LiquidityEvent event : events) {
             System.out.printf("%s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
-                    event.eventType(), event.pool(), event.blockNumber(), event.liquidity(),
-                    event.amount0(), event.amount1(), event.txHash());
+                    event.getEventType(), event.getPool(), event.getBlockNumber(), event.getLiquidity(),
+                    event.getAmount0(), event.getAmount1(), event.getTxHash());
         }
         return true;
     }

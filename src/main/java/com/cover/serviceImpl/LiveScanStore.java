@@ -39,7 +39,7 @@ final class LiveScanStore {
                 throw new SQLException("Live cursor changed by another process");
             }
             session.commit();
-            return new LiveScanProgress(progress.id(), progress.chainId(), progress.factory(), progress.startBlock(), next, null, null);
+            return new LiveScanProgress(progress.getId(), progress.getChainId(), progress.getFactory(), progress.getStartBlock(), next, null, null);
         } catch (SQLException | RuntimeException e) {
             session.rollback();
             throw e;

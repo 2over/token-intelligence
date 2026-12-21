@@ -86,10 +86,10 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
                     throw e;
                 }
                 System.out.printf("[USD估值] %s pool=%s block=%d USD=%s 状态=%s 说明=%s%n",
-                        "MINT".equals(task.eventType()) ? "注入流动性" : "撤销流动性",
-                        task.pool(), task.blockNumber(),
-                        valuation.totalUsd() == null ? "待估值" : valuation.totalUsd().stripTrailingZeros().toPlainString(),
-                        valuation.status(), valuation.message());
+                        "MINT".equals(task.getEventType()) ? "注入流动性" : "撤销流动性",
+                        task.getPool(), task.getBlockNumber(),
+                        valuation.getTotalUsd() == null ? "待估值" : valuation.getTotalUsd().stripTrailingZeros().toPlainString(),
+                        valuation.getStatus(), valuation.getMessage());
                 Thread.sleep(1_000);
             }
         } finally {
@@ -103,24 +103,24 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
         try {
             timestamp = blockTimestamp(task, rpc);
             data = fetchPrices(task, timestamp);
-            JsonNode coin0 = data.path("coins").path("bsc:" + task.token0().toLowerCase(java.util.Locale.ROOT));
-            JsonNode coin1 = data.path("coins").path("bsc:" + task.token1().toLowerCase(java.util.Locale.ROOT));
+            JsonNode coin0 = data.path("coins").path("bsc:" + task.getToken0().toLowerCase(java.util.Locale.ROOT));
+            JsonNode coin1 = data.path("coins").path("bsc:" + task.getToken1().toLowerCase(java.util.Locale.ROOT));
             BigDecimal price0 = usablePrice(coin0, timestamp);
             BigDecimal price1 = usablePrice(coin1, timestamp);
-            BigDecimal usd0 = componentUsd(task.amount0(), coin0, price0);
-            BigDecimal usd1 = componentUsd(task.amount1(), coin1, price1);
+            BigDecimal usd0 = componentUsd(task.getAmount0(), coin0, price0);
+            BigDecimal usd1 = componentUsd(task.getAmount1(), coin1, price1);
             boolean complete = usd0 != null && usd1 != null;
             BigDecimal total = complete ? fit(usd0.add(usd1), 4) : null;
             String message = complete ? "按事件时间附近的外部历史价格估算"
                     : "缺少可靠历史价格或代币精度，已知的一侧金额已保存";
-            return new LiquidityValuation(null, task.chainId(), task.txHash(), task.logIndex(), timestamp,
+            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(), timestamp,
                     storedUsd(price0), storedUsd(price1), storedUsd(usd0), storedUsd(usd1),
                     total, complete ? "VALUED" : "PENDING_PRICE",
                     auditData(data), message, complete ? null : LocalDateTime.now().plusMinutes(15), null, null);
         } catch (IOException | RuntimeException e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             if (message.length() > 500) message = message.substring(0, 500);
-            return new LiquidityValuation(null, task.chainId(), task.txHash(), task.logIndex(), timestamp,
+            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(), timestamp,
                     null, null, null, null, null, "RETRY", data == null ? null : auditData(data),
                     message, LocalDateTime.now().plusMinutes(15), null, null);
         }
@@ -134,24 +134,24 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
     }
 
     private long blockTimestamp(LiquidityValuationTask task, Web3j rpc) throws IOException {
-        Long timestamp = timestamps.get(task.blockHash());
+        Long timestamp = timestamps.get(task.getBlockHash());
         if (timestamp != null) return timestamp;
         var response = rpc.ethGetBlockByNumber(
-                DefaultBlockParameter.valueOf(BigInteger.valueOf(task.blockNumber())), false).send();
+                DefaultBlockParameter.valueOf(BigInteger.valueOf(task.getBlockNumber())), false).send();
         var block = response.getBlock();
-        if (response.hasError() || block == null || !task.blockHash().equalsIgnoreCase(block.getHash())
-                || block.getNumber().longValueExact() != task.blockNumber()) {
+        if (response.hasError() || block == null || !task.getBlockHash().equalsIgnoreCase(block.getHash())
+                || block.getNumber().longValueExact() != task.getBlockNumber()) {
             throw new IOException("无法获取事件区块时间或区块哈希不匹配");
         }
         timestamp = block.getTimestamp().longValueExact();
-        timestamps.put(task.blockHash(), timestamp);
+        timestamps.put(task.getBlockHash(), timestamp);
         return timestamp;
     }
 
     private JsonNode fetchPrices(LiquidityValuationTask task, long timestamp)
             throws IOException, InterruptedException {
-        String path = timestamp + "/bsc:" + task.token0().toLowerCase(java.util.Locale.ROOT)
-                + ",bsc:" + task.token1().toLowerCase(java.util.Locale.ROOT);
+        String path = timestamp + "/bsc:" + task.getToken0().toLowerCase(java.util.Locale.ROOT)
+                + ",bsc:" + task.getToken1().toLowerCase(java.util.Locale.ROOT);
         JsonNode cached = prices.get(path);
         if (cached != null) return cached;
         var request = HttpRequest.newBuilder(URI.create("https://coins.llama.fi/prices/historical/" + path))
@@ -161,8 +161,8 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
         JsonNode data = json.readTree(response.body());
         if (data == null || !data.path("coins").isObject()) throw new IOException("价格接口返回格式异常");
         // Only cache complete reliable responses; missing prices can be retried later.
-        if (usablePrice(data.path("coins").path("bsc:" + task.token0().toLowerCase(java.util.Locale.ROOT)), timestamp) != null
-                && usablePrice(data.path("coins").path("bsc:" + task.token1().toLowerCase(java.util.Locale.ROOT)), timestamp) != null) {
+        if (usablePrice(data.path("coins").path("bsc:" + task.getToken0().toLowerCase(java.util.Locale.ROOT)), timestamp) != null
+                && usablePrice(data.path("coins").path("bsc:" + task.getToken1().toLowerCase(java.util.Locale.ROOT)), timestamp) != null) {
             prices.put(path, data);
         }
         return data;

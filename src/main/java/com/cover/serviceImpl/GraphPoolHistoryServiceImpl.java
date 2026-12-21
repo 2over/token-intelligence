@@ -63,47 +63,47 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
             new PoolStore().initialize(db);
             new LiquidityStore().initialize(db);
             GraphImportProgress progress = catalog.findProgress(db, chainId, factory, subgraphId);
-            if (progress == null || progress.completed() && progress.snapshotBlock() < target) {
+            if (progress == null || progress.isCompleted() && progress.getSnapshotBlock() < target) {
                 progress = snapshot(apiKey, target);
                 catalog.begin(db, progress);
-            } else if (progress.completed()) {
+            } else if (progress.isCompleted()) {
                 System.out.printf("Graph pool catalog already complete at block %d, pools=%d%n",
-                        progress.snapshotBlock(), progress.loadedCount());
+                        progress.getSnapshotBlock(), progress.getLoadedCount());
                 return;
             } else {
-                if (progress.snapshotBlock() > target) {
+                if (progress.getSnapshotBlock() > target) {
                     throw new IOException("Saved Graph snapshot is ahead of the available finalized height");
                 }
                 // Resume against the same deployment and canonical finalized block.
-                GraphImportProgress actual = snapshot(apiKey, progress.snapshotBlock());
-                if (!actual.snapshotHash().equalsIgnoreCase(progress.snapshotHash())
-                        || !actual.deployment().equals(progress.deployment())
-                        || actual.expectedCount() != progress.expectedCount()) {
+                GraphImportProgress actual = snapshot(apiKey, progress.getSnapshotBlock());
+                if (!actual.getSnapshotHash().equalsIgnoreCase(progress.getSnapshotHash())
+                        || !actual.getDeployment().equals(progress.getDeployment())
+                        || actual.getExpectedCount() != progress.getExpectedCount()) {
                     throw new IOException("Graph snapshot changed; refusing to resume against different indexed data");
                 }
             }
             System.out.printf("Graph BSC pools: snapshot=%d, imported=%d/%d, last=%s%n",
-                    progress.snapshotBlock(), progress.loadedCount(), progress.expectedCount(), progress.lastPool());
-            while (!Thread.currentThread().isInterrupted() && !progress.completed()) {
+                    progress.getSnapshotBlock(), progress.getLoadedCount(), progress.getExpectedCount(), progress.getLastPool());
+            while (!Thread.currentThread().isInterrupted() && !progress.isCompleted()) {
                 List<PoolCatalog> pools = page(apiKey, progress);
-                long loaded = progress.loadedCount() + pools.size();
+                long loaded = progress.getLoadedCount() + pools.size();
                 boolean completed = pools.isEmpty();
-                if (loaded > progress.expectedCount() || completed && loaded != progress.expectedCount()) {
-                    throw new IOException("Graph poolCount mismatch: expected " + progress.expectedCount()
+                if (loaded > progress.getExpectedCount() || completed && loaded != progress.getExpectedCount()) {
+                    throw new IOException("Graph poolCount mismatch: expected " + progress.getExpectedCount()
                             + ", paginated " + loaded + "; catalog may be incomplete");
                 }
-                String last = completed ? progress.lastPool() : pools.get(pools.size() - 1).pool();
-                var next = new GraphImportProgress(progress.id(), chainId, factory, subgraphId, progress.deployment(),
-                        progress.snapshotBlock(), progress.snapshotHash(), last, loaded,
-                        progress.expectedCount(), completed, null, null);
+                String last = completed ? progress.getLastPool() : pools.get(pools.size() - 1).getPool();
+                var next = new GraphImportProgress(progress.getId(), chainId, factory, subgraphId, progress.getDeployment(),
+                        progress.getSnapshotBlock(), progress.getSnapshotHash(), last, loaded,
+                        progress.getExpectedCount(), completed, null, null);
                 catalog.savePage(db, progress, next, pools);
                 progress = next;
                 System.out.printf("Graph committed %d pools, total=%d/%d%n", pools.size(),
-                        progress.loadedCount(), progress.expectedCount());
+                        progress.getLoadedCount(), progress.getExpectedCount());
             }
-            if (progress.completed()) {
+            if (progress.isCompleted()) {
                 System.out.printf("Graph pool catalog complete at block %d: %d pools%n",
-                        progress.snapshotBlock(), progress.loadedCount());
+                        progress.getSnapshotBlock(), progress.getLoadedCount());
             }
         }
     }
@@ -131,7 +131,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
     }
 
     private List<PoolCatalog> page(String apiKey, GraphImportProgress progress) throws IOException, InterruptedException {
-        String cursor = progress.lastPool().isEmpty() ? "" : ", where: {id_gt: \"" + progress.lastPool() + "\"}";
+        String cursor = progress.getLastPool().isEmpty() ? "" : ", where: {id_gt: \"" + progress.getLastPool() + "\"}";
         JsonNode data = query(apiKey, """
                 {
                   _meta(block: {number: %d}) { deployment block { number hash } hasIndexingErrors }
@@ -139,23 +139,23 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                     id token0 { id } token1 { id } feeTier createdAtBlockNumber
                   }
                 }
-                """.formatted(progress.snapshotBlock(), pageSize, progress.snapshotBlock(), cursor));
+                """.formatted(progress.getSnapshotBlock(), pageSize, progress.getSnapshotBlock(), cursor));
         JsonNode meta = data.path("_meta");
         validateMeta(meta);
-        if (number(meta.path("block"), "number") != progress.snapshotBlock()
-                || !progress.deployment().equals(text(meta, "deployment"))) {
+        if (number(meta.path("block"), "number") != progress.getSnapshotBlock()
+                || !progress.getDeployment().equals(text(meta, "deployment"))) {
             throw new IOException("Graph page does not belong to the saved snapshot");
         }
-        verifyGraphHash(meta.path("block"), progress.snapshotHash());
+        verifyGraphHash(meta.path("block"), progress.getSnapshotHash());
         JsonNode result = data.path("pools");
         if (!result.isArray() || result.size() > pageSize) throw new IOException("Invalid Graph pools response");
         List<PoolCatalog> pools = new ArrayList<>();
-        String last = progress.lastPool();
+        String last = progress.getLastPool();
         for (JsonNode row : result) {
             String pool = address(row, "id");
             long created = number(row, "createdAtBlockNumber");
             long fee = number(row, "feeTier");
-            if (pool.compareTo(last) <= 0 || created > progress.snapshotBlock() || fee > 0xffffffL) {
+            if (pool.compareTo(last) <= 0 || created > progress.getSnapshotBlock() || fee > 0xffffffL) {
                 throw new IOException("Graph pool page contains invalid or unordered entries");
             }
             pools.add(new PoolCatalog(null, chainId, factory, pool, address(row.path("token0"), "id"),

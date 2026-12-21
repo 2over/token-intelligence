@@ -24,7 +24,6 @@ public final class DatabaseSession {
             var configuration = new MybatisConfiguration();
             configuration.setEnvironment(new Environment("local", new JdbcTransactionFactory(), dataSource));
             configuration.setMapUnderscoreToCamelCase(true);
-            configuration.setArgNameBasedConstructorAutoMapping(true);
             configuration.setLocalCacheScope(org.apache.ibatis.session.LocalCacheScope.STATEMENT);
             configuration.addMapper(PoolMapper.class);
             configuration.addMapper(PoolCatalogMapper.class);

@@ -32,8 +32,8 @@ final class PoolStore {
         var catalog = session.getMapper(PoolCatalogMapper.class);
         for (PoolCreated pool : pools) {
             mapper.upsert(pool);
-            catalog.upsertChainLog(new PoolCatalog(null, pool.chainId(), pool.factory(), pool.pool(),
-                    pool.token0(), pool.token1(), pool.fee(), pool.blockNumber(), pool.tickSpacing(), "CHAIN_LOG", null, null));
+            catalog.upsertChainLog(new PoolCatalog(null, pool.getChainId(), pool.getFactory(), pool.getPool(),
+                    pool.getToken0(), pool.getToken1(), pool.getFee(), pool.getBlockNumber(), pool.getTickSpacing(), "CHAIN_LOG", null, null));
         }
     }
 }
