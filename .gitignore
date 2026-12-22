@@ -1,4 +1,7 @@
 target/
+/logs/
+/application.pid
+/.deploy.lock
 /mysql.local.properties
 /src/main/resources/application.yml
 pom.xml.tag

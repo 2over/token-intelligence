@@ -27,6 +27,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Receives live notifications over WebSocket and commits the authoritative finalized
@@ -43,6 +47,7 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     private final int blocksPerQuery;
     private final long rpcIntervalMs;
     private final long finalizedPollMs;
+    private final int catchupConcurrency;
     private final LiveScanStore mapper = new LiveScanStore();
     private final PoolCatalogStore catalog = new PoolCatalogStore();
     private final HttpClient wsHttp = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
@@ -50,7 +55,14 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     public WebSocketMonitorServiceImpl(long chainId, String factory, String wsUrl, String rpcUrl,
                                        long startBlock, int blocksPerQuery, long rpcIntervalMs,
                                        long finalizedPollMs) {
-        if (startBlock < 0 || blocksPerQuery <= 0 || rpcIntervalMs < 0 || finalizedPollMs < 1) {
+        this(chainId, factory, wsUrl, rpcUrl, startBlock, blocksPerQuery, rpcIntervalMs, finalizedPollMs, 1);
+    }
+
+    public WebSocketMonitorServiceImpl(long chainId, String factory, String wsUrl, String rpcUrl,
+                                       long startBlock, int blocksPerQuery, long rpcIntervalMs,
+                                       long finalizedPollMs, int catchupConcurrency) {
+        if (startBlock < 0 || blocksPerQuery <= 0 || rpcIntervalMs < 0 || finalizedPollMs < 1
+                || catchupConcurrency < 1 || catchupConcurrency > 16) {
             throw new IllegalArgumentException("Invalid realtime monitor configuration");
         }
         this.chainId = chainId;
@@ -61,12 +73,14 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         this.blocksPerQuery = blocksPerQuery;
         this.rpcIntervalMs = rpcIntervalMs;
         this.finalizedPollMs = finalizedPollMs;
+        this.catchupConcurrency = catchupConcurrency;
     }
 
     @Override
     public void monitor() throws Exception {
         HttpService service = new HttpService(rpcUrl);
         Web3j rpc = Web3j.build(service);
+        ExecutorService fetchers = Executors.newFixedThreadPool(catchupConcurrency);
         try (SqlSession db = DatabaseSession.open()) {
             var id = rpc.ethChainId().send();
             if (id.hasError() || id.getResult() == null || id.getChainId().longValueExact() != chainId) {
@@ -92,11 +106,14 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
                                 ws.latestHead() < 0 ? "等待新区块通知" : Long.toString(ws.latestHead()),
                                 finalized, progress.getNextBlock() - 1,
                                 Math.max(0, finalized - progress.getNextBlock() + 1));
+                        long catchupStarted = System.nanoTime();
+                        long catchupFrom = progress.getNextBlock();
+                        int windows = 0;
                         while (progress.getNextBlock() <= finalized && !Thread.currentThread().isInterrupted()) {
                             ws.checkConnection();
                             long from = progress.getNextBlock();
-                            long to = Math.min(from + blocksPerQuery - 1L, finalized);
-                            Batch batch = readBatch(service, from, to, known);
+                            long to = Math.min(from + (long) blocksPerQuery * catchupConcurrency - 1, finalized);
+                            Batch batch = readBatch(service, from, to, known, fetchers);
                             progress = mapper.save(db, progress, to + 1, batch.pools(), batch.events());
                             for (PoolCreated pool : batch.pools()) {
                                 known.put(pool.getPool().toLowerCase(Locale.ROOT), pool.getBlockNumber());
@@ -105,11 +122,14 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
                                         pool.getPool(), pool.getBlockNumber(), pool.getTxHash());
                             }
                             for (LiquidityEvent event : batch.events()) print("FINALIZED", event);
+                            if (++windows % 20 == 0) finalized = finalizedHeight(rpc);
+                            double seconds = (System.nanoTime() - catchupStarted) / 1_000_000_000.0;
+                            double speed = (progress.getNextBlock() - catchupFrom) / Math.max(seconds, 0.001);
                             System.out.printf("[入库成功] 区块范围=%d..%d, 新建池事件数=%d, 添加/撤销流动性事件数=%d,"
-                                            + " 监控池数量=%d, 本轮最终确认目标=%d, 本轮待补扫区块数=%d%n",
+                                            + " 监控池数量=%d, 本轮最终确认目标=%d, 本轮待补扫区块数=%d,"
+                                            + " 平均处理速度=%.1f区块/秒%n",
                                     from, to, batch.pools().size(), batch.events().size(), known.size(),
-                                    finalized, Math.max(0, finalized - to));
-                            Thread.sleep(rpcIntervalMs);
+                                    finalized, Math.max(0, finalized - to), speed);
                         }
                         Thread.sleep(finalizedPollMs);
                     }
@@ -120,6 +140,7 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
                 }
             }
         } finally {
+            fetchers.shutdownNow();
             rpc.shutdown();
         }
     }
@@ -132,7 +153,35 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         return result.getBlock().getNumber().longValueExact();
     }
 
-    private Batch readBatch(HttpService service, long from, long to, Map<String, Long> known) throws IOException {
+    private Batch readBatch(HttpService service, long from, long to, Map<String, Long> known,
+                            ExecutorService fetchers) throws IOException, InterruptedException {
+        List<Future<List<Log>>> requests = new ArrayList<>();
+        List<Log> logs = new ArrayList<>();
+        try {
+            for (long first = from; first <= to; first += blocksPerQuery) {
+                long rangeFrom = first;
+                long rangeTo = Math.min(first + blocksPerQuery - 1L, to);
+                Thread.sleep(rpcIntervalMs);
+                requests.add(fetchers.submit(() -> readLogs(service, rangeFrom, rangeTo)));
+            }
+            for (var request : requests) {
+                try {
+                    logs.addAll(request.get());
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof IOException error) throw error;
+                    if (cause instanceof ClientConnectionException error) throw error;
+                    throw new IOException("Parallel catch-up failed", cause);
+                }
+            }
+        } finally {
+            // No event or checkpoint is committed until every range in this window succeeds.
+            requests.forEach(request -> request.cancel(true));
+        }
+        return decodeBatch(logs, known);
+    }
+
+    private List<Log> readLogs(HttpService service, long from, long to) throws IOException {
         // An OR filter on topic0 keeps the number of catch-up requests independent of pool count.
         Map<String, Object> filter = Map.of("fromBlock", Numeric.encodeQuantity(BigInteger.valueOf(from)),
                 "toBlock", Numeric.encodeQuantity(BigInteger.valueOf(to)), "topics", List.of(TOPICS));
@@ -150,6 +199,10 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
             }
             logs.add(log);
         }
+        return logs;
+    }
+
+    private Batch decodeBatch(List<Log> logs, Map<String, Long> known) throws IOException {
         logs.sort(Comparator.comparing(Log::getBlockNumber).thenComparing(Log::getLogIndex));
         List<PoolCreated> pools = new ArrayList<>();
         List<LiquidityEvent> events = new ArrayList<>();
