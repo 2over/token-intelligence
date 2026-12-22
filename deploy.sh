@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # 将此脚本与可执行 JAR 放在同一目录；可在此调整文件名和内存参数。
+# 首次上传执行 chmod +x deploy.sh，之后执行 ./deploy.sh 即可启动。
 APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 JAR_PATH="$APP_DIR/token-intelligence-1.0-SNAPSHOT.jar"
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}java"
@@ -14,14 +15,21 @@ read_pid() {
     if [[ -f "$PID_FILE" ]]; then
         read -r PID < "$PID_FILE" || true
     fi
-    [[ "$PID" =~ ^[0-9]+$ ]] && (( PID > 1 ))
+    [[ "$PID" =~ ^[1-9][0-9]*$ ]] && (( PID > 1 ))
 }
 
 # 检查 PID 对应的启动参数，避免停止 PID 被重用后的其他程序。
 is_running() {
-    read_pid && kill -0 "$PID" 2>/dev/null &&
-        [[ -r "/proc/$PID/cmdline" ]] &&
-        tr '\0' '\n' < "/proc/$PID/cmdline" | grep -Fxq -- "$JAR_PATH"
+    read_pid && kill -0 "$PID" 2>/dev/null || return 1
+    local arg previous=""
+    # 逐个读取以 NUL 分隔的启动参数，避免 pipefail 下管道提前退出造成误判。
+    while IFS= read -r -d '' arg; do
+        if [[ "$previous" == "-jar" && "$arg" == "$JAR_PATH" ]]; then
+            return 0
+        fi
+        previous="$arg"
+    done < "/proc/$PID/cmdline" 2>/dev/null
+    return 1
 }
 
 start() {
@@ -83,7 +91,7 @@ case "$ACTION" in
         touch "$LOG_FILE"
         exec tail -n 100 -f "$LOG_FILE"
         ;;
-    *) echo "用法：bash deploy.sh {start|stop|restart|status|logs}" >&2; exit 1 ;;
+    *) echo "用法：./deploy.sh {start|stop|restart|status|logs}（默认 start）" >&2; exit 1 ;;
 esac
 
 # 防止两个脚本同时启动应用。flock 由 Linux util-linux 提供。

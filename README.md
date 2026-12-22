@@ -45,11 +45,12 @@ mvn clean package
 推荐将根目录的 `deploy.sh` 与可执行 JAR 一起上传，放在同一目录。在该目录执行：
 
 ```bash
-bash deploy.sh start    # 启动，使用 -Xms256m -Xmx1g
-bash deploy.sh status   # 查看进程状态
-bash deploy.sh logs     # 查看日志，Ctrl+C 退出查看
-bash deploy.sh stop     # 停止
-bash deploy.sh restart  # 重启
+chmod +x deploy.sh      # 首次上传后授予执行权限
+./deploy.sh            # 默认启动，使用 -Xms256m -Xmx1g
+./deploy.sh status     # 查看进程状态
+./deploy.sh logs       # 查看日志，Ctrl+C 退出查看
+./deploy.sh stop       # 停止
+./deploy.sh restart    # 重启
 ```
 
 脚本默认启动同目录的 `token-intelligence-1.0-SNAPSHOT.jar`，日志追加到 `logs/application.log`。不传参数时默认启动。可以在脚本顶部修改 JAR 文件名和 JVM 参数。首次切换到脚本前，请先停止此前手动启动的实例；脚本通过自己的 PID 文件管理后续进程。
