@@ -8,24 +8,38 @@ import java.util.List;
 @Mapper
 public interface PoolCatalogMapper extends BaseMapper<PoolCatalog> {
     @Insert("""
-            INSERT INTO uniswap_v3_pool_catalog (chain_id,factory,pool,token0,token1,fee,created_block,tick_spacing,source)
-            VALUES (#{e.chainId},#{e.factory},#{e.pool},#{e.token0},#{e.token1},#{e.fee},#{e.createdBlock},#{e.tickSpacing},
+            INSERT INTO uniswap_v3_pool_catalog (chain_id,factory,factory_name,pool,token0,token1,fee,created_block,tick_spacing,source)
+            VALUES (#{e.chainId},#{e.factory},COALESCE((SELECT NULLIF(dex_name,'') FROM v3_factory_monitor_config
+                WHERE chain_id=#{e.chainId} AND factory=#{e.factory}),#{e.factory}),#{e.pool},#{e.token0},#{e.token1},#{e.fee},#{e.createdBlock},#{e.tickSpacing},
                 #{e.source})
-            ON DUPLICATE KEY UPDATE pool=uniswap_v3_pool_catalog.pool
+            ON DUPLICATE KEY UPDATE factory_name=VALUES(factory_name)
             """)
     int upsert(@Param("e") PoolCatalog e);
 
     @Insert("""
-            INSERT INTO uniswap_v3_pool_catalog (chain_id,factory,pool,token0,token1,fee,created_block,tick_spacing,source)
-            VALUES (#{e.chainId},#{e.factory},#{e.pool},#{e.token0},#{e.token1},#{e.fee},#{e.createdBlock},#{e.tickSpacing},
+            <script>
+            INSERT INTO uniswap_v3_pool_catalog (chain_id,factory,factory_name,pool,token0,token1,fee,created_block,tick_spacing,source)
+            VALUES <foreach collection="pools" item="e" separator=",">
+              (#{e.chainId},#{e.factory},COALESCE((SELECT NULLIF(dex_name,'') FROM v3_factory_monitor_config
+                WHERE chain_id=#{e.chainId} AND factory=#{e.factory}),#{e.factory}),#{e.pool},#{e.token0},#{e.token1},#{e.fee},#{e.createdBlock},#{e.tickSpacing},#{e.source})
+            </foreach>
+            ON DUPLICATE KEY UPDATE factory_name=VALUES(factory_name)
+            </script>
+            """)
+    int upsertPage(@Param("pools") List<PoolCatalog> pools);
+
+    @Insert("""
+            INSERT INTO uniswap_v3_pool_catalog (chain_id,factory,factory_name,pool,token0,token1,fee,created_block,tick_spacing,source)
+            VALUES (#{e.chainId},#{e.factory},COALESCE((SELECT NULLIF(dex_name,'') FROM v3_factory_monitor_config
+                WHERE chain_id=#{e.chainId} AND factory=#{e.factory}),#{e.factory}),#{e.pool},#{e.token0},#{e.token1},#{e.fee},#{e.createdBlock},#{e.tickSpacing},
                 #{e.source})
-            ON DUPLICATE KEY UPDATE source='CHAIN_LOG',token0=#{e.token0},token1=#{e.token1},fee=#{e.fee},
+            ON DUPLICATE KEY UPDATE factory_name=VALUES(factory_name),source='CHAIN_LOG',token0=#{e.token0},token1=#{e.token1},fee=#{e.fee},
                 created_block=#{e.createdBlock},tick_spacing=#{e.tickSpacing}
             """)
     int upsertChainLog(@Param("e") PoolCatalog e);
 
     @Select("""
-            SELECT id,chain_id,factory,pool,token0,token1,fee,created_block,tick_spacing,source,create_time,update_time
+            SELECT id,chain_id,factory,factory_name,pool,token0,token1,fee,created_block,tick_spacing,source,create_time,update_time
             FROM uniswap_v3_pool_catalog
             WHERE chain_id=#{chainId} AND factory=#{factory}
             """)

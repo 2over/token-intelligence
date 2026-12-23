@@ -26,6 +26,8 @@ public class LiquidityValuationTask {
 
     private String token1;
 
+    private String dexName;
+
     public LiquidityValuationTask() {
     }
 
@@ -140,5 +142,13 @@ public class LiquidityValuationTask {
 
     public void setToken1(String token1) {
         this.token1 = token1;
+    }
+
+    public String getDexName() {
+        return dexName;
+    }
+
+    public void setDexName(String dexName) {
+        this.dexName = dexName;
     }
 }

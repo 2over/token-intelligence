@@ -23,6 +23,7 @@ import java.util.Map;
 public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
     private final long chainId;
     private final String factory;
+    private final String dexName;
     private final long startBlock;
     private final String portalUrl;
     private final int blocksPerQuery;
@@ -33,11 +34,17 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
 
     public SqdPoolHistoryServiceImpl(long chainId, String factory, long startBlock,
                                      String portalUrl, int blocksPerQuery) {
+        this(chainId, factory, startBlock, portalUrl, blocksPerQuery, factory);
+    }
+
+    public SqdPoolHistoryServiceImpl(long chainId, String factory, long startBlock,
+                                     String portalUrl, int blocksPerQuery, String dexName) {
         if (chainId != 56 || startBlock < 0 || blocksPerQuery <= 0) {
             throw new IllegalArgumentException("Invalid BSC history configuration");
         }
         this.chainId = chainId;
         this.factory = factory.toLowerCase(Locale.ROOT);
+        this.dexName = dexName == null || dexName.isBlank() ? this.factory : dexName;
         this.startBlock = startBlock;
         this.portalUrl = portalUrl;
         this.blocksPerQuery = blocksPerQuery;
@@ -45,25 +52,32 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
 
     @Override
     public void replay() throws Exception {
+        replayAndGetNextBlock();
+    }
+
+    /** Returns the next block only after the full pinned finalized range has been scanned. */
+    public long replayAndGetNextBlock() throws Exception {
         // Pin the end height once, so a historical run has a definite completion point.
-        long finalized = requiredLong(json.readTree(send(request("/finalized-head").GET().build())), "number");
-        try (var db = DatabaseSession.open()) {
+        long finalized = requiredLong(json.readTree(send(request("/finalized-head").GET().build(), "查询最终确认高度")), "number");
+        try (var db = DatabaseSession.open(); var lock = new FactoryHistoryLock(db, chainId, factory)) {
             mapper.initialize(db);
             long next = mapper.findProgress(db, chainId, factory, startBlock).getNextBlock();
             long totalEvents = 0;
-            System.out.printf("SQD BSC PoolCreated: start=%d, next=%d, finalized=%d%n", startBlock, next, finalized);
+            System.out.printf("[%s][历史池] SQD BSC PoolCreated: start=%d, next=%d, finalized=%d%n", dexName, startBlock, next, finalized);
             while (next <= finalized && !Thread.currentThread().isInterrupted()) {
                 long to = Math.min(next + blocksPerQuery - 1L, finalized);
                 Batch batch = readBatch(next, to);
                 mapper.save(db, new FactoryScanProgress(null, chainId, factory, startBlock, batch.nextBlock(), null, null), batch.pools());
                 totalEvents += batch.pools().size();
-                System.out.printf("SQD committed blocks %d..%d, PoolCreated=%d, totalThisRun=%d%n",
-                        next, batch.nextBlock() - 1, batch.pools().size(), totalEvents);
+                System.out.printf("[%s][历史池入库] SQD committed blocks %d..%d, PoolCreated=%d, totalThisRun=%d%n",
+                        dexName, next, batch.nextBlock() - 1, batch.pools().size(), totalEvents);
                 next = batch.nextBlock();
             }
             if (next > finalized) {
-                System.out.printf("SQD history complete through block %d, PoolCreated=%d%n", finalized, totalEvents);
+                System.out.printf("[%s][历史池完成] SQD history complete through block %d, PoolCreated=%d%n", dexName, finalized, totalEvents);
+                return next;
             }
+            throw new InterruptedException("SQD history interrupted");
         }
     }
 
@@ -79,7 +93,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
                         "topic0", List.of(EventDecoder.POOL_CREATED_TOPIC)))));
         String response = send(request("/finalized-stream")
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build());
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), "区块 " + from + ".." + to);
         List<PoolCreated> pools = new ArrayList<>();
         long last = from - 1;
         for (String line : response.split("\\R")) {
@@ -87,7 +101,7 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
             JsonNode block = json.readTree(line);
             JsonNode header = block.path("header");
             long number = requiredLong(header, "number");
-            if (number <= last || number > to) {
+            if (number <= last || number > to || (last < from && number != from)) {
                 throw new IOException("SQD returned unordered or out-of-range block " + number);
             }
             String hash = requiredHex(header, "hash", 64);
@@ -98,9 +112,10 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
             }
             last = number;
         }
-        // A clean, empty 200 response for a bounded query means there were no matches.
-        // Otherwise, a response may cover only part of the requested range.
-        return new Batch(last < from ? to + 1 : last + 1, pools);
+        // SQD sends boundary blocks even when there are no matches. An empty response
+        // cannot establish how far the query actually scanned.
+        if (last < from) throw new IOException("SQD returned no range boundary");
+        return new Batch(last + 1, pools);
     }
 
     private PoolCreated decode(long number, String hash, JsonNode log) throws IOException {
@@ -131,25 +146,27 @@ public final class SqdPoolHistoryServiceImpl implements PoolHistoryService {
                 .header("User-Agent", "token-intelligence/1.0");
     }
 
-    private String send(HttpRequest request) throws IOException, InterruptedException {
+    private String send(HttpRequest request, String context) throws IOException, InterruptedException {
         long backoffSeconds = 10;
         while (true) {
             try {
                 HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
                 int status = response.statusCode();
                 if (status == 200) return response.body();
-                if (status == 204 || status == 429 || status == 529 || status == 502
+                if (status == 204 || status == 429 || status == 529 || status == 500 || status == 502
                         || status == 503 || status == 504) {
-                    long retryAfter = response.headers().firstValueAsLong("Retry-After").orElse(backoffSeconds);
-                    long delay = Math.max(1, retryAfter);
-                    System.err.printf("SQD HTTP %d; retrying in %ds. %s%n", status, delay, response.body());
+                    long retryAfter = response.headers().firstValueAsLong("Retry-After").orElse(0L);
+                    // Retry-After is a minimum, so repeated overloaded responses should still back off.
+                    long delay = Math.max(backoffSeconds, retryAfter);
+                    System.err.printf("[%s][SQD 重试] %s: HTTP %d, 等待 %d 秒，断点不推进。%s%n",
+                            dexName, context, status, delay, response.body());
                     Thread.sleep(Duration.ofSeconds(delay).toMillis());
                     backoffSeconds = Math.min(60, backoffSeconds * 2);
                     continue;
                 }
                 throw new IllegalStateException("SQD HTTP " + status + ": " + response.body());
             } catch (IOException e) {
-                System.err.printf("SQD connection error; retrying in %ds. %s%n", backoffSeconds, e.getMessage());
+                System.err.printf("[%s][SQD 重试] %s: 连接异常，等待 %d 秒。%s%n", dexName, context, backoffSeconds, e.getMessage());
                 Thread.sleep(Duration.ofSeconds(backoffSeconds).toMillis());
                 backoffSeconds = Math.min(60, backoffSeconds * 2);
             }

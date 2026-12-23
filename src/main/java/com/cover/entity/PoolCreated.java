@@ -12,6 +12,8 @@ public class PoolCreated {
 
     private long chainId;
 
+    private String factoryName;
+
     private String factory;
 
     private long blockNumber;
@@ -182,5 +184,12 @@ public class PoolCreated {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

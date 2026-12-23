@@ -31,6 +31,7 @@ import org.web3j.protocol.http.HttpService;
 public final class MonitorServiceImpl implements MonitorService {
     private final long chainId;
     private final String factory;
+    private final String dexName;
     private final long startBlock;
     private final String rpcUrl;
     private final int blocksPerQuery;
@@ -40,11 +41,17 @@ public final class MonitorServiceImpl implements MonitorService {
 
     public MonitorServiceImpl(long chainId, String factory, long startBlock, String rpcUrl,
                               int blocksPerQuery, long rpcIntervalMs) {
+        this(chainId, factory, startBlock, rpcUrl, blocksPerQuery, rpcIntervalMs, factory);
+    }
+
+    public MonitorServiceImpl(long chainId, String factory, long startBlock, String rpcUrl,
+                              int blocksPerQuery, long rpcIntervalMs, String dexName) {
         if (startBlock < 0 || blocksPerQuery <= 0 || rpcIntervalMs < 0) {
             throw new IllegalArgumentException("Invalid monitor configuration");
         }
         this.chainId = chainId;
         this.factory = factory;
+        this.dexName = dexName == null || dexName.isBlank() ? factory : dexName;
         this.startBlock = startBlock;
         this.rpcUrl = rpcUrl;
         this.blocksPerQuery = blocksPerQuery;
@@ -61,7 +68,7 @@ public final class MonitorServiceImpl implements MonitorService {
                 poolMapper.initialize(db);
                 liquidityMapper.initialize(db);
                 long next = poolMapper.findProgress(db, chainId, factory, startBlock).getNextBlock();
-                System.out.printf("BSC Uniswap V3: start=%d, next=%d, factory=%s%n", startBlock, next, factory);
+                System.out.printf("[%s][监听启用] BSC: start=%d, next=%d, factory=%s%n", dexName, startBlock, next, factory);
                 while (!Thread.currentThread().isInterrupted()) {
                     try {
                         Thread.sleep(rpcIntervalMs);
@@ -76,7 +83,7 @@ public final class MonitorServiceImpl implements MonitorService {
                                 Thread.sleep(rpcIntervalMs);
                                 List<PoolCreated> pools = readRange(rpc, next, end);
                                 poolMapper.save(db, new FactoryScanProgress(null, chainId, factory, startBlock, end + 1, null, null), pools);
-                                System.out.printf("Committed BSC blocks %d..%d, PoolCreated=%d%n", next, end, pools.size());
+                                System.out.printf("[%s][入库成功] 区块范围=%d..%d, PoolCreated=%d%n", dexName, next, end, pools.size());
                                 next = end + 1;
                             }
                             // Interleave factory discovery with liquidity backfill and live scanning.
@@ -84,7 +91,7 @@ public final class MonitorServiceImpl implements MonitorService {
                             if (!scannedFactory && !scannedLiquidity) break;
                         }
                     } catch (IOException | ClientConnectionException e) {
-                        System.err.printf("RPC error at block %d. Retrying in 60s. %s%n", next, e.getMessage());
+                        System.err.printf("[%s][RPC重试] 区块=%d，60秒后重试: %s%n", dexName, next, e.getMessage());
                         Thread.sleep(60_000);
                     }
                 }
@@ -129,19 +136,19 @@ public final class MonitorServiceImpl implements MonitorService {
                 .map(cursor -> new LiquidityScanProgress(cursor.getId(), cursor.getChainId(), cursor.getPool(), to + 1, null, null)).toList();
         liquidityMapper.save(db, progress, events);
         for (LiquidityEvent event : events) {
-            System.out.printf("%s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
-                    event.getEventType(), event.getPool(), event.getBlockNumber(), event.getLiquidity(),
+            System.out.printf("[%s][FINALIZED] %s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
+                    dexName, event.getEventType(), event.getPool(), event.getBlockNumber(), event.getLiquidity(),
                     event.getAmount0(), event.getAmount1(), event.getTxHash());
         }
         return true;
     }
 
-    private static long readChainId(Web3j rpc) throws InterruptedException {
+    private long readChainId(Web3j rpc) throws InterruptedException {
         while (true) {
             try {
                 return checked(rpc.ethChainId().send(), "eth_chainId").getChainId().longValueExact();
             } catch (IOException | ClientConnectionException e) {
-                System.err.println("Could not read chain ID. Retrying in 60s. " + e.getMessage());
+                System.err.printf("[%s][RPC重试] 无法读取 chain ID，60秒后重试: %s%n", dexName, e.getMessage());
                 Thread.sleep(60_000);
             }
         }

@@ -12,6 +12,8 @@ public class LiquidityScanProgress {
 
     private long chainId;
 
+    private String factoryName;
+
     private String pool;
 
     private long nextBlock;
@@ -86,5 +88,12 @@ public class LiquidityScanProgress {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

@@ -12,6 +12,8 @@ public class PoolCatalog {
 
     private long chainId;
 
+    private String factoryName;
+
     private String factory;
 
     private String pool;
@@ -158,5 +160,12 @@ public class PoolCatalog {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

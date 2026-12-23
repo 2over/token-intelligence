@@ -11,9 +11,15 @@ public class LiquidityValuation {
 
     private long chainId;
 
+    private String factoryName;
+
     private String txHash;
 
     private long logIndex;
+
+    private String token0;
+
+    private String token1;
 
     private Long eventTimestamp;
 
@@ -49,6 +55,8 @@ public class LiquidityValuation {
             long chainId,
             String txHash,
             long logIndex,
+            String token0,
+            String token1,
             Long eventTimestamp,
             BigDecimal price0Usd,
             BigDecimal price1Usd,
@@ -65,6 +73,8 @@ public class LiquidityValuation {
         this.chainId = chainId;
         this.txHash = txHash;
         this.logIndex = logIndex;
+        this.token0 = token0;
+        this.token1 = token1;
         this.eventTimestamp = eventTimestamp;
         this.price0Usd = price0Usd;
         this.price1Usd = price1Usd;
@@ -109,6 +119,22 @@ public class LiquidityValuation {
 
     public void setLogIndex(long logIndex) {
         this.logIndex = logIndex;
+    }
+
+    public String getToken0() {
+        return token0;
+    }
+
+    public void setToken0(String token0) {
+        this.token0 = token0;
+    }
+
+    public String getToken1() {
+        return token1;
+    }
+
+    public void setToken1(String token1) {
+        this.token1 = token1;
     }
 
     public Long getEventTimestamp() {
@@ -205,5 +231,12 @@ public class LiquidityValuation {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

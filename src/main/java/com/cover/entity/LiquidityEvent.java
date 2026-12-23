@@ -14,6 +14,8 @@ public class LiquidityEvent {
 
     private long chainId;
 
+    private String factoryName;
+
     private long blockNumber;
 
     private String blockHash;
@@ -220,5 +222,12 @@ public class LiquidityEvent {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

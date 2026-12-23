@@ -16,10 +16,20 @@ final class DatabaseSchema {
 
     static synchronized void initialize(SqlSession session) throws SQLException {
         if (initialized) return;
+        boolean monitorConfigExists;
+        try (var rows = session.getConnection().getMetaData().getTables(
+                session.getConnection().getCatalog(), null, "v3_factory_monitor_config", new String[]{"TABLE"})) {
+            monitorConfigExists = rows.next();
+        }
+        if (!monitorConfigExists) {
+            run(session, "/db/factory-monitor-config.sql");
+            run(session, "/db/factory-monitor-config-seed.sql");
+        }
         List<String> tables = List.of("uniswap_v3_pool_created", "uniswap_v3_scan_progress",
                 "uniswap_v3_pool_catalog", "uniswap_v3_graph_import_progress", "uniswap_v3_liquidity_events",
-                "uniswap_v3_liquidity_scan_progress", "uniswap_v3_live_scan_progress");
-        // Old tables are migrated before schema.sql runs its catalog backfill and view creation.
+                "uniswap_v3_liquidity_scan_progress", "uniswap_v3_live_scan_progress",
+                "uniswap_v3_liquidity_valuation");
+        // Old tables are migrated before schema.sql runs its catalog backfill.
         for (String table : tables) {
             try (var columns = session.getConnection().getMetaData().getColumns(
                     session.getConnection().getCatalog(), null, table, null)) {
@@ -29,22 +39,42 @@ final class DatabaseSchema {
                     exists = true;
                     fields.add(columns.getString("COLUMN_NAME").toLowerCase(java.util.Locale.ROOT));
                 }
-                if (exists && !fields.contains("id")) run(session, "/db/" + table + "-id.sql");
-                if (exists && !fields.contains("create_time")) run(session, "/db/" + table + "-create_time.sql");
-                if (exists && !fields.contains("update_time")) run(session, "/db/" + table + "-update_time.sql");
+                if (exists && !"uniswap_v3_liquidity_valuation".equals(table)) {
+                    if (!fields.contains("id")) run(session, "/db/" + table + "-id.sql");
+                    if (!fields.contains("create_time")) run(session, "/db/" + table + "-create_time.sql");
+                    if (!fields.contains("update_time")) run(session, "/db/" + table + "-update_time.sql");
+                }
+                if (exists && !fields.contains("factory_name")) run(session, "/db/" + table + "-factory_name.sql");
             }
         }
         run(session, "/db/schema.sql");
+        boolean poolLookupIndexExists = false;
+        try (var indexes = session.getConnection().getMetaData().getIndexInfo(
+                session.getConnection().getCatalog(), null, "uniswap_v3_pool_catalog", false, false)) {
+            while (indexes.next()) {
+                if ("by_chain_pool".equalsIgnoreCase(indexes.getString("INDEX_NAME"))) poolLookupIndexExists = true;
+            }
+        }
+        if (!poolLookupIndexExists) run(session, "/db/pool-catalog-chain-pool-index.sql");
         boolean migrateUsdScale = false;
+        var valuationFields = new HashSet<String>();
         try (var columns = session.getConnection().getMetaData().getColumns(
                 session.getConnection().getCatalog(), null, "uniswap_v3_liquidity_valuation", null)) {
             while (columns.next()) {
-                if (columns.getString("COLUMN_NAME").endsWith("_usd") && columns.getInt("DECIMAL_DIGITS") != 4) {
+                String field = columns.getString("COLUMN_NAME").toLowerCase(java.util.Locale.ROOT);
+                valuationFields.add(field);
+                if (field.endsWith("_usd") && columns.getInt("DECIMAL_DIGITS") != 4) {
                     migrateUsdScale = true;
                 }
             }
         }
         if (migrateUsdScale) run(session, "/db/liquidity-usd-scale.sql");
+        if (!valuationFields.contains("token0")) run(session, "/db/liquidity-valuation-token0.sql");
+        if (!valuationFields.contains("token1")) run(session, "/db/liquidity-valuation-token1.sql");
+        // Recover existing rows, including any written by the previous version before deployment.
+        run(session, "/db/liquidity-valuation-token-backfill.sql");
+        run(session, "/db/factory-name-backfill.sql");
+        run(session, "/db/factory-name-views.sql");
         session.commit(true);
         initialized = true;
     }

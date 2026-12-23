@@ -1,7 +1,6 @@
 package com.cover.serviceImpl;
 
 import com.cover.entity.LiquidityEvent;
-import com.cover.entity.LiveScanProgress;
 import com.cover.entity.PoolCreated;
 import com.cover.config.DatabaseSession;
 
@@ -19,11 +18,11 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.net.http.HttpClient;
 import org.apache.ibatis.session.SqlSession;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,36 +39,25 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     private static final List<String> TOPICS = List.of(EventDecoder.POOL_CREATED_TOPIC,
             EventDecoder.MINT_TOPIC, EventDecoder.BURN_TOPIC);
     private final long chainId;
-    private final String factory;
     private final String wsUrl;
     private final String rpcUrl;
-    private final long startBlock;
     private final int blocksPerQuery;
     private final long rpcIntervalMs;
     private final long finalizedPollMs;
     private final int catchupConcurrency;
     private final LiveScanStore mapper = new LiveScanStore();
-    private final PoolCatalogStore catalog = new PoolCatalogStore();
     private final HttpClient wsHttp = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
 
-    public WebSocketMonitorServiceImpl(long chainId, String factory, String wsUrl, String rpcUrl,
-                                       long startBlock, int blocksPerQuery, long rpcIntervalMs,
-                                       long finalizedPollMs) {
-        this(chainId, factory, wsUrl, rpcUrl, startBlock, blocksPerQuery, rpcIntervalMs, finalizedPollMs, 1);
-    }
-
-    public WebSocketMonitorServiceImpl(long chainId, String factory, String wsUrl, String rpcUrl,
-                                       long startBlock, int blocksPerQuery, long rpcIntervalMs,
+    public WebSocketMonitorServiceImpl(long chainId, String wsUrl, String rpcUrl,
+                                       int blocksPerQuery, long rpcIntervalMs,
                                        long finalizedPollMs, int catchupConcurrency) {
-        if (startBlock < 0 || blocksPerQuery <= 0 || rpcIntervalMs < 0 || finalizedPollMs < 1
+        if (blocksPerQuery <= 0 || rpcIntervalMs < 0 || finalizedPollMs < 1
                 || catchupConcurrency < 1 || catchupConcurrency > 16) {
             throw new IllegalArgumentException("Invalid realtime monitor configuration");
         }
         this.chainId = chainId;
-        this.factory = factory.toLowerCase(Locale.ROOT);
         this.wsUrl = wsUrl;
         this.rpcUrl = rpcUrl;
-        this.startBlock = startBlock;
         this.blocksPerQuery = blocksPerQuery;
         this.rpcIntervalMs = rpcIntervalMs;
         this.finalizedPollMs = finalizedPollMs;
@@ -81,61 +69,89 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         HttpService service = new HttpService(rpcUrl);
         Web3j rpc = Web3j.build(service);
         ExecutorService fetchers = Executors.newFixedThreadPool(catchupConcurrency);
-        try (SqlSession db = DatabaseSession.open()) {
+        try (SqlSession db = DatabaseSession.open();
+             var registry = new FactoryMonitorRegistry(chainId, rpcUrl)) {
             var id = rpc.ethChainId().send();
             if (id.hasError() || id.getResult() == null || id.getChainId().longValueExact() != chainId) {
                 throw new IOException("HTTP RPC must be on chain " + chainId);
             }
             mapper.initialize(db);
-            LiveScanProgress progress = mapper.getOrCreate(db, chainId, factory, startBlock);
-            Map<String, Long> known = new ConcurrentHashMap<>(catalog.loadPoolHeights(db, chainId, factory));
-            if (known.isEmpty()) throw new IllegalStateException("Pool catalog empty; import history first");
-            System.out.printf("Realtime BSC: pools=%d, start=%d, next=%d%n",
-                    known.size(), progress.getStartBlock(), progress.getNextBlock());
-
+            String lastFactory = "";
             while (!Thread.currentThread().isInterrupted()) {
-                Map<String, Long> candidates = new ConcurrentHashMap<>();
+                Map<String, String> candidates = new ConcurrentHashMap<>();
                 try (var ws = BscWebSocketClient.connect(wsHttp, wsUrl, chainId, TOPICS,
-                        log -> preview(log, known, candidates))) {
-                    System.out.println("WebSocket connected: subscribed to PoolCreated / Mint / Burn and newHeads");
+                        log -> preview(log, registry, candidates))) {
+                    System.out.println("[BSC 共享][WebSocket] 连接成功，订阅 PoolCreated / Mint / Burn / newHeads");
+                    long finalized = -1;
+                    long lastRefresh = 0;
                     while (!Thread.currentThread().isInterrupted()) {
                         ws.checkConnection();
-                        long finalized = finalizedHeight(rpc);
-                        System.out.printf("[LIVE STATUS 监听进度] 最新接收高度=%s, 本轮最终确认目标=%d,"
-                                        + " 已处理入库高度=%d, 本轮待补扫区块数=%d%n",
-                                ws.latestHead() < 0 ? "等待新区块通知" : Long.toString(ws.latestHead()),
-                                finalized, progress.getNextBlock() - 1,
-                                Math.max(0, finalized - progress.getNextBlock() + 1));
-                        long catchupStarted = System.nanoTime();
-                        long catchupFrom = progress.getNextBlock();
-                        int windows = 0;
-                        while (progress.getNextBlock() <= finalized && !Thread.currentThread().isInterrupted()) {
-                            ws.checkConnection();
-                            long from = progress.getNextBlock();
-                            long to = Math.min(from + (long) blocksPerQuery * catchupConcurrency - 1, finalized);
-                            Batch batch = readBatch(service, from, to, known, fetchers);
-                            progress = mapper.save(db, progress, to + 1, batch.pools(), batch.events());
-                            for (PoolCreated pool : batch.pools()) {
-                                known.put(pool.getPool().toLowerCase(Locale.ROOT), pool.getBlockNumber());
-                                candidates.remove(pool.getPool().toLowerCase(Locale.ROOT));
-                                System.out.printf("[FINALIZED] PoolCreated pool=%s block=%d tx=%s%n",
-                                        pool.getPool(), pool.getBlockNumber(), pool.getTxHash());
+                        long now = System.nanoTime();
+                        if (finalized < 0 || now - lastRefresh >= finalizedPollMs * 1_000_000L) {
+                            finalized = finalizedHeight(rpc);
+                            registry.refresh(db, finalized);
+                            candidates.entrySet().removeIf(e -> registry.get(e.getValue()) == null);
+                            lastRefresh = now;
+                            for (var state : registry.states()) {
+                                System.out.printf("[%s][LIVE STATUS 监听进度] 最新接收高度=%s, 最终确认目标=%d,"
+                                                + " 已处理入库高度=%d, 待补扫区块数=%d%n", state.name,
+                                        ws.latestHead() < 0 ? "等待新区块通知" : Long.toString(ws.latestHead()),
+                                        finalized, state.progress.getNextBlock() - 1,
+                                        Math.max(0, finalized - state.progress.getNextBlock() + 1));
                             }
-                            for (LiquidityEvent event : batch.events()) print("FINALIZED", event);
-                            if (++windows % 20 == 0) finalized = finalizedHeight(rpc);
-                            double seconds = (System.nanoTime() - catchupStarted) / 1_000_000_000.0;
-                            double speed = (progress.getNextBlock() - catchupFrom) / Math.max(seconds, 0.001);
-                            System.out.printf("[入库成功] 区块范围=%d..%d, 新建池事件数=%d, 添加/撤销流动性事件数=%d,"
-                                            + " 监控池数量=%d, 本轮最终确认目标=%d, 本轮待补扫区块数=%d,"
-                                            + " 平均处理速度=%.1f区块/秒%n",
-                                    from, to, batch.pools().size(), batch.events().size(), known.size(),
-                                    finalized, Math.max(0, finalized - to), speed);
                         }
-                        Thread.sleep(finalizedPollMs);
+                        long target = finalized;
+                        List<FactoryMonitorRegistry.State> pending = registry.states().stream()
+                                .filter(state -> state.progress.getNextBlock() <= target)
+                                .sorted(Comparator.comparing(state -> state.factory)).toList();
+                        if (pending.isEmpty()) {
+                            Thread.sleep(finalizedPollMs);
+                            continue;
+                        }
+                        // Round-robin between distant cursors; factories within this window share its RPC requests.
+                        var selected = pending.get(0);
+                        for (var state : pending) {
+                            if (state.factory.compareTo(lastFactory) > 0) {
+                                selected = state;
+                                break;
+                            }
+                        }
+                        lastFactory = selected.factory;
+                        long selectedFrom = selected.progress.getNextBlock();
+                        long windowSize = (long) blocksPerQuery * catchupConcurrency;
+                        // Align nearby cursors in a single window so they converge instead of repeatedly
+                        // querying almost identical ranges with a small offset.
+                        long from = pending.stream().mapToLong(state -> state.progress.getNextBlock())
+                                .filter(next -> next <= selectedFrom && selectedFrom - next < windowSize)
+                                .min().orElse(selectedFrom);
+                        long to = Math.min(from + windowSize - 1, finalized);
+                        long started = System.nanoTime();
+                        List<Log> logs = readBatch(service, from, to, fetchers);
+                        for (var state : pending) {
+                            long next = state.progress.getNextBlock();
+                            // Never advance a cursor across a gap to the shared query window.
+                            if (next < from || next > to) continue;
+                            Batch batch = decodeBatch(logs, state.factory, state.known, next);
+                            state.progress = mapper.save(db, state.progress, to + 1, batch.pools(), batch.events());
+                            for (PoolCreated pool : batch.pools()) {
+                                String key = pool.getPool().toLowerCase(Locale.ROOT);
+                                state.known.put(key, pool.getBlockNumber());
+                                candidates.remove(key, state.factory);
+                                System.out.printf("[%s][FINALIZED] PoolCreated pool=%s block=%d tx=%s%n",
+                                        state.name, pool.getPool(), pool.getBlockNumber(), pool.getTxHash());
+                            }
+                            for (LiquidityEvent event : batch.events()) print(state.name, "FINALIZED", event);
+                            double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
+                            System.out.printf("[%s][入库成功] 区块范围=%d..%d, 新建池事件数=%d, 添加/撤销流动性事件数=%d,"
+                                            + " 监控池数量=%d, 本轮最终确认目标=%d, 待补扫区块数=%d, 本批速度=%.1f区块/秒%n",
+                                    state.name, next, to, batch.pools().size(), batch.events().size(),
+                                    state.known.size(), finalized, Math.max(0, finalized - to),
+                                    (to - next + 1) / Math.max(seconds, 0.001));
+                        }
                     }
                 } catch (IOException | ClientConnectionException e) {
-                    System.err.printf("Live connection or RPC error; resume from block %d in 10s. %s%n",
-                            progress.getNextBlock(), e.getMessage());
+                    System.err.printf("[BSC 共享][RPC重试] 连接或请求异常，10秒后从已保存的断点继续: %s%n", e.getMessage());
+                    db.rollback(true);
                     Thread.sleep(10_000);
                 }
             }
@@ -153,7 +169,7 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         return result.getBlock().getNumber().longValueExact();
     }
 
-    private Batch readBatch(HttpService service, long from, long to, Map<String, Long> known,
+    private List<Log> readBatch(HttpService service, long from, long to,
                             ExecutorService fetchers) throws IOException, InterruptedException {
         List<Future<List<Log>>> requests = new ArrayList<>();
         List<Log> logs = new ArrayList<>();
@@ -178,7 +194,8 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
             // No event or checkpoint is committed until every range in this window succeeds.
             requests.forEach(request -> request.cancel(true));
         }
-        return decodeBatch(logs, known);
+        logs.sort(Comparator.comparing(Log::getBlockNumber).thenComparing(Log::getLogIndex));
+        return logs;
     }
 
     private List<Log> readLogs(HttpService service, long from, long to) throws IOException {
@@ -202,12 +219,12 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         return logs;
     }
 
-    private Batch decodeBatch(List<Log> logs, Map<String, Long> known) throws IOException {
-        logs.sort(Comparator.comparing(Log::getBlockNumber).thenComparing(Log::getLogIndex));
+    Batch decodeBatch(List<Log> logs, String factory, Map<String, Long> known, long next) throws IOException {
         List<PoolCreated> pools = new ArrayList<>();
         List<LiquidityEvent> events = new ArrayList<>();
         Map<String, Long> createdHere = new java.util.HashMap<>();
         for (Log log : logs) {
+            if (log.getBlockNumber().longValueExact() < next) continue;
             String signature = log.getTopics().get(0);
             String address = log.getAddress().toLowerCase(Locale.ROOT);
             if (EventDecoder.POOL_CREATED_TOPIC.equalsIgnoreCase(signature) && factory.equals(address)) {
@@ -226,25 +243,31 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         return new Batch(pools, events);
     }
 
-    private void preview(Log log, Map<String, Long> known, Map<String, Long> candidates) {
+    private void preview(Log log, FactoryMonitorRegistry registry, Map<String, String> candidates) {
         if (log.getTopics() == null || log.getTopics().isEmpty() || log.getAddress() == null) return;
         String signature = log.getTopics().get(0);
         String address = log.getAddress().toLowerCase(Locale.ROOT);
         String label = log.isRemoved() ? "WS REMOVED" : "WS PENDING";
         try {
-            if (EventDecoder.POOL_CREATED_TOPIC.equalsIgnoreCase(signature) && factory.equals(address)) {
+            var factory = registry.get(address);
+            if (EventDecoder.POOL_CREATED_TOPIC.equalsIgnoreCase(signature) && factory != null) {
                 validatePoolCreated(log);
-                PoolCreated pool = EventDecoder.decodePoolCreated(chainId, factory, log);
+                PoolCreated pool = EventDecoder.decodePoolCreated(chainId, address, log);
                 String key = pool.getPool().toLowerCase(Locale.ROOT);
-                if (log.isRemoved()) candidates.remove(key);
-                else candidates.put(key, pool.getBlockNumber());
-                System.out.printf("[%s] PoolCreated pool=%s block=%d tx=%s%n",
-                        label, pool.getPool(), pool.getBlockNumber(), pool.getTxHash());
-            } else if (isLiquidity(signature) && (known.containsKey(address) || candidates.containsKey(address))) {
-                print(label, EventDecoder.decodeLiquidity(chainId, log));
+                if (log.isRemoved()) candidates.remove(key, address);
+                else if (!factory.known.containsKey(key)) candidates.put(key, address);
+                System.out.printf("[%s][%s] PoolCreated pool=%s block=%d tx=%s%n",
+                        factory.name, label, pool.getPool(), pool.getBlockNumber(), pool.getTxHash());
+            } else if (isLiquidity(signature)) {
+                for (var state : registry.states()) {
+                    if (state.known.containsKey(address) || Objects.equals(candidates.get(address), state.factory)) {
+                        print(state.name, label, EventDecoder.decodeLiquidity(chainId, log));
+                        break;
+                    }
+                }
             }
         } catch (RuntimeException | IOException e) {
-            System.err.println("Invalid WebSocket preview; authoritative backfill will retry the block: " + e.getMessage());
+            System.err.println("[BSC 共享][WS预览异常] 最终确认补扫时会重新处理该区块: " + e.getMessage());
         }
     }
 
@@ -258,11 +281,11 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         }
     }
 
-    private static void print(String label, LiquidityEvent event) {
-        System.out.printf("[%s] %s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
-                label, event.getEventType(), event.getPool(), event.getBlockNumber(), event.getLiquidity(),
+    private static void print(String name, String label, LiquidityEvent event) {
+        System.out.printf("[%s][%s] %s pool=%s block=%d liquidity=%s amount0=%s amount1=%s tx=%s%n",
+                name, label, event.getEventType(), event.getPool(), event.getBlockNumber(), event.getLiquidity(),
                 event.getAmount0(), event.getAmount1(), event.getTxHash());
     }
 
-    private record Batch(List<PoolCreated> pools, List<LiquidityEvent> events) {}
+    record Batch(List<PoolCreated> pools, List<LiquidityEvent> events) {}
 }

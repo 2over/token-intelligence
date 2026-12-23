@@ -12,6 +12,8 @@ public class LiveScanProgress {
 
     private long chainId;
 
+    private String factoryName;
+
     private String factory;
 
     private long startBlock;
@@ -98,5 +100,12 @@ public class LiveScanProgress {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

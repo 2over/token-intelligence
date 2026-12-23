@@ -29,24 +29,57 @@ import org.web3j.protocol.http.HttpService;
 
 /** Imports the pool directory at a fixed, finalized BSC block using The Graph. */
 public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
+    public enum Schema {
+        UNISWAP("factories", "poolCount", "pools", "id token0 { id } token1 { id } feeTier createdAtBlockNumber"),
+        // Only scalar fields are requested from Messari. Nested token/fee lookups
+        // make its indexer time out; immutable metadata is read via Multicall3.
+        MESSARI("dexAmmProtocols", "totalPoolCount", "liquidityPools", "id createdBlockNumber");
+
+        private final String factories;
+        private final String poolCount;
+        private final String pools;
+        private final String poolFields;
+
+        Schema(String factories, String poolCount, String pools, String poolFields) {
+            this.factories = factories;
+            this.poolCount = poolCount;
+            this.pools = pools;
+            this.poolFields = poolFields;
+        }
+    }
+
     private final long chainId;
     private final String factory;
+    private final String dexName;
     private final String subgraphId;
     private final String rpcUrl;
     private final int pageSize;
+    private final Schema schema;
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
     private final PoolCatalogStore catalog = new PoolCatalogStore();
 
     public GraphPoolHistoryServiceImpl(long chainId, String factory, String subgraphId, String rpcUrl, int pageSize) {
+        this(chainId, factory, subgraphId, rpcUrl, pageSize, Schema.UNISWAP);
+    }
+
+    public GraphPoolHistoryServiceImpl(long chainId, String factory, String subgraphId, String rpcUrl,
+                                       int pageSize, Schema schema) {
+        this(chainId, factory, subgraphId, rpcUrl, pageSize, schema, factory);
+    }
+
+    public GraphPoolHistoryServiceImpl(long chainId, String factory, String subgraphId, String rpcUrl,
+                                       int pageSize, Schema schema, String dexName) {
         if (pageSize < 1 || pageSize > 1000 || !subgraphId.matches("[A-Za-z0-9]+")) {
             throw new IllegalArgumentException("Invalid Graph history configuration");
         }
         this.chainId = chainId;
         this.factory = factory.toLowerCase(Locale.ROOT);
+        this.dexName = dexName == null || dexName.isBlank() ? this.factory : dexName;
         this.subgraphId = subgraphId;
         this.rpcUrl = rpcUrl;
         this.pageSize = pageSize;
+        this.schema = java.util.Objects.requireNonNull(schema);
     }
 
     @Override
@@ -59,7 +92,8 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
         long finalized = readFinalizedHeight();
         long target = Math.min(indexed, finalized);
 
-        try (var db = DatabaseSession.open()) {
+        try (var db = DatabaseSession.open(); var lock = new FactoryHistoryLock(db, chainId, factory);
+             var metadata = schema == Schema.MESSARI ? new V3PoolMetadataReader(rpcUrl, dexName) : null) {
             new PoolStore().initialize(db);
             new LiquidityStore().initialize(db);
             GraphImportProgress progress = catalog.findProgress(db, chainId, factory, subgraphId);
@@ -67,8 +101,8 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                 progress = snapshot(apiKey, target);
                 catalog.begin(db, progress);
             } else if (progress.isCompleted()) {
-                System.out.printf("Graph pool catalog already complete at block %d, pools=%d%n",
-                        progress.getSnapshotBlock(), progress.getLoadedCount());
+                System.out.printf("[%s][历史池] Graph pool catalog already complete at block %d, pools=%d%n",
+                        dexName, progress.getSnapshotBlock(), progress.getLoadedCount());
                 return;
             } else {
                 if (progress.getSnapshotBlock() > target) {
@@ -82,10 +116,24 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                     throw new IOException("Graph snapshot changed; refusing to resume against different indexed data");
                 }
             }
-            System.out.printf("Graph BSC pools: snapshot=%d, imported=%d/%d, last=%s%n",
-                    progress.getSnapshotBlock(), progress.getLoadedCount(), progress.getExpectedCount(), progress.getLastPool());
+            System.out.printf("[%s][历史池] Graph BSC pools: snapshot=%d, imported=%d/%d, last=%s%n",
+                    dexName, progress.getSnapshotBlock(), progress.getLoadedCount(), progress.getExpectedCount(), progress.getLastPool());
+            int effectivePageSize = pageSize;
+            int pageFailures = 0;
             while (!Thread.currentThread().isInterrupted() && !progress.isCompleted()) {
-                List<PoolCatalog> pools = page(apiKey, progress);
+                List<PoolCatalog> pools;
+                try {
+                    pools = page(apiKey, progress, effectivePageSize, metadata);
+                    pageFailures = 0;
+                } catch (GraphUnavailableException unavailable) {
+                    if (++pageFailures >= 7) throw unavailable;
+                    effectivePageSize = Math.max(Math.min(10, pageSize), effectivePageSize / 2);
+                    long delay = Math.min(30, 2L << (pageFailures - 1));
+                    System.err.printf("[%s][Graph 重试] last=%s, 分页大小=%d, 等待%d秒，断点不推进: %s%n",
+                            dexName, progress.getLastPool(), effectivePageSize, delay, unavailable.getMessage());
+                    Thread.sleep(delay * 1000);
+                    continue;
+                }
                 long loaded = progress.getLoadedCount() + pools.size();
                 boolean completed = pools.isEmpty();
                 if (loaded > progress.getExpectedCount() || completed && loaded != progress.getExpectedCount()) {
@@ -98,12 +146,14 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
                         progress.getExpectedCount(), completed, null, null);
                 catalog.savePage(db, progress, next, pools);
                 progress = next;
-                System.out.printf("Graph committed %d pools, total=%d/%d%n", pools.size(),
+                System.out.printf("[%s][历史池入库] Graph committed %d pools, total=%d/%d%n", dexName, pools.size(),
                         progress.getLoadedCount(), progress.getExpectedCount());
             }
             if (progress.isCompleted()) {
-                System.out.printf("Graph pool catalog complete at block %d: %d pools%n",
-                        progress.getSnapshotBlock(), progress.getLoadedCount());
+                System.out.printf("[%s][历史池完成] Graph pool catalog complete at block %d: %d pools%n",
+                        dexName, progress.getSnapshotBlock(), progress.getLoadedCount());
+            } else {
+                throw new InterruptedException("Graph history interrupted");
             }
         }
     }
@@ -112,34 +162,35 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
         JsonNode data = query(apiKey, """
                 {
                   _meta(block: {number: %d}) { deployment block { number hash } hasIndexingErrors }
-                  factories(first: 2, block: {number: %d}) { id poolCount }
+                  %s(first: 2, block: {number: %d}) { id %s }
                 }
-                """.formatted(block, block));
+                """.formatted(block, schema.factories, block, schema.poolCount));
         JsonNode meta = data.path("_meta");
         validateMeta(meta);
         if (number(meta.path("block"), "number") != block) throw new IOException("Graph returned the wrong snapshot height");
-        JsonNode factories = data.path("factories");
+        JsonNode factories = data.path(schema.factories);
         if (!factories.isArray() || factories.size() != 1
                 || !factory.equals(address(factories.get(0), "id"))) {
-            throw new IOException("Graph subgraph does not identify the configured BSC Uniswap V3 Factory");
+            throw new IOException("Graph subgraph does not identify configured BSC V3 Factory " + factory);
         }
         String canonicalHash = readCanonicalHash(block);
         verifyGraphHash(meta.path("block"), canonicalHash);
         return new GraphImportProgress(null, chainId, factory, subgraphId, text(meta, "deployment"),
                 block, canonicalHash, "", 0,
-                number(factories.get(0), "poolCount"), false, null, null);
+                number(factories.get(0), schema.poolCount), false, null, null);
     }
 
-    private List<PoolCatalog> page(String apiKey, GraphImportProgress progress) throws IOException, InterruptedException {
+    private List<PoolCatalog> page(String apiKey, GraphImportProgress progress, int limit,
+                                   V3PoolMetadataReader metadata) throws IOException, InterruptedException {
         String cursor = progress.getLastPool().isEmpty() ? "" : ", where: {id_gt: \"" + progress.getLastPool() + "\"}";
         JsonNode data = query(apiKey, """
                 {
                   _meta(block: {number: %d}) { deployment block { number hash } hasIndexingErrors }
-                  pools(first: %d, orderBy: id, orderDirection: asc, block: {number: %d}%s) {
-                    id token0 { id } token1 { id } feeTier createdAtBlockNumber
+                  %s(first: %d, orderBy: id, orderDirection: asc, block: {number: %d}%s) {
+                    %s
                   }
                 }
-                """.formatted(progress.getSnapshotBlock(), pageSize, progress.getSnapshotBlock(), cursor));
+                """.formatted(progress.getSnapshotBlock(), schema.pools, limit, progress.getSnapshotBlock(), cursor, schema.poolFields));
         JsonNode meta = data.path("_meta");
         validateMeta(meta);
         if (number(meta.path("block"), "number") != progress.getSnapshotBlock()
@@ -147,22 +198,52 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
             throw new IOException("Graph page does not belong to the saved snapshot");
         }
         verifyGraphHash(meta.path("block"), progress.getSnapshotHash());
-        JsonNode result = data.path("pools");
-        if (!result.isArray() || result.size() > pageSize) throw new IOException("Invalid Graph pools response");
+        JsonNode result = data.path(schema.pools);
+        if (!result.isArray() || result.size() > limit) throw new IOException("Invalid Graph pools response");
+        if (schema == Schema.MESSARI) {
+            List<V3PoolMetadataReader.PoolRef> refs = decodeMessariRefs(result, progress.getLastPool(), progress.getSnapshotBlock());
+            return metadata.read(chainId, factory, refs);
+        }
         List<PoolCatalog> pools = new ArrayList<>();
         String last = progress.getLastPool();
         for (JsonNode row : result) {
-            String pool = address(row, "id");
-            long created = number(row, "createdAtBlockNumber");
-            long fee = number(row, "feeTier");
-            if (pool.compareTo(last) <= 0 || created > progress.getSnapshotBlock() || fee > 0xffffffL) {
+            PoolCatalog pool = decodePoolRow(row, progress.getSnapshotBlock());
+            if (pool.getPool().compareTo(last) <= 0) {
                 throw new IOException("Graph pool page contains invalid or unordered entries");
             }
-            pools.add(new PoolCatalog(null, chainId, factory, pool, address(row.path("token0"), "id"),
-                    address(row.path("token1"), "id"), (int) fee, created, null, "THE_GRAPH", null, null));
-            last = pool;
+            pools.add(pool);
+            last = pool.getPool();
         }
         return pools;
+    }
+
+    PoolCatalog decodePoolRow(JsonNode row, long snapshotBlock) throws IOException {
+        String pool = address(row, "id");
+        String token0 = address(row.path("token0"), "id");
+        String token1 = address(row.path("token1"), "id");
+        long fee = number(row, "feeTier");
+        long created = number(row, "createdAtBlockNumber");
+        if (token0.compareTo(token1) >= 0 || created > snapshotBlock || fee > 0xffffffL) {
+            throw new IOException("Invalid Graph pool metadata: " + pool);
+        }
+        return new PoolCatalog(null, chainId, factory, pool, token0, token1, (int) fee,
+                created, null, "THE_GRAPH", null, null);
+    }
+
+    static List<V3PoolMetadataReader.PoolRef> decodeMessariRefs(JsonNode rows, String lastPool, long snapshotBlock)
+            throws IOException {
+        List<V3PoolMetadataReader.PoolRef> refs = new ArrayList<>();
+        String last = lastPool;
+        for (JsonNode row : rows) {
+            String pool = address(row, "id");
+            long created = number(row, "createdBlockNumber");
+            if (pool.compareTo(last) <= 0 || created > snapshotBlock) {
+                throw new IOException("Messari returned unordered or out-of-snapshot pool: " + pool);
+            }
+            refs.add(new V3PoolMetadataReader.PoolRef(pool, created));
+            last = pool;
+        }
+        return refs;
     }
 
     private long readFinalizedHeight() throws IOException {
@@ -208,6 +289,7 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
         HttpRequest request = HttpRequest.newBuilder(URI.create(
                         "https://gateway.thegraph.com/api/subgraphs/id/" + subgraphId))
                 .header("Authorization", "Bearer " + apiKey)
+                .header("User-Agent", "token-intelligence/1.0")
                 .header("Content-Type", "application/json")
                 .timeout(Duration.ofSeconds(45))
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("query", query))))
@@ -217,13 +299,13 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
             try {
                 response = client.send(request, HttpResponse.BodyHandlers.ofString());
             } catch (IOException e) {
-                if (attempt >= 5) throw e;
+                if (attempt >= 3) throw new GraphUnavailableException("Graph connection failed: " + e.getMessage());
                 Thread.sleep(1_000L * attempt);
                 continue;
             }
             int status = response.statusCode();
-            if (status == 429 || status == 502 || status == 503 || status == 504) {
-                if (attempt >= 5) throw new IOException("Graph HTTP " + status);
+            if (status == 429 || status == 500 || status == 502 || status == 503 || status == 504) {
+                if (attempt >= 3) throw new GraphUnavailableException("Graph HTTP " + status);
                 long seconds = response.headers().firstValueAsLong("Retry-After").orElse(attempt * 2L);
                 Thread.sleep(Math.max(1, seconds) * 1_000L);
                 continue;
@@ -232,7 +314,12 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
             JsonNode result = json.readTree(response.body());
             if (result == null || result.has("errors") && !result.path("errors").isEmpty()
                     || !result.path("data").isObject()) {
-                throw new IOException("Graph query failed: " + (result == null ? "empty response" : result.path("errors")));
+                String message = "Graph query failed: " + (result == null ? "empty response" : result.path("errors"));
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("bad indexers") || lower.contains("timeout") || lower.contains("temporarily unavailable")) {
+                    throw new GraphUnavailableException(message);
+                }
+                throw new IOException(message);
             }
             return result.get("data");
         }
@@ -268,5 +355,9 @@ public final class GraphPoolHistoryServiceImpl implements PoolHistoryService {
             // The Graph encodes BigInt fields as decimal strings.
         }
         throw new IOException("Invalid Graph integer field: " + field);
+    }
+
+    private static final class GraphUnavailableException extends IOException {
+        GraphUnavailableException(String message) { super(message); }
     }
 }

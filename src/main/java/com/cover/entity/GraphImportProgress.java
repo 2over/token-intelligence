@@ -11,6 +11,8 @@ public class GraphImportProgress {
 
     private long chainId;
 
+    private String factoryName;
+
     private String factory;
 
     private String subgraphId;
@@ -169,5 +171,12 @@ public class GraphImportProgress {
 
     public void setUpdateTime(LocalDateTime updateTime) {
         this.updateTime = updateTime;
+    }
+    public String getFactoryName() {
+        return factoryName;
+    }
+
+    public void setFactoryName(String factoryName) {
+        this.factoryName = factoryName;
     }
 }

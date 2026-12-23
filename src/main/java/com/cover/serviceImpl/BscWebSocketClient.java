@@ -115,7 +115,7 @@ final class BscWebSocketClient implements WebSocket.Listener, AutoCloseable {
                         String number = params.path("result").path("number").asText();
                         if (!number.matches("(?i)0x[0-9a-f]+")) throw new IOException("Invalid newHeads block number");
                         latestHead = new BigInteger(number.substring(2), 16).longValueExact();
-                        System.out.printf("[WS HEAD 新区块] 最新接收区块高度=%d%n", latestHead);
+                        System.out.printf("[BSC 共享][WS HEAD 新区块] 最新接收区块高度=%d%n", latestHead);
                     }
                 }
             }

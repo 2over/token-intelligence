@@ -36,7 +36,7 @@ final class PoolCatalogStore {
                   List<PoolCatalog> pools) throws SQLException {
         try {
             var mapper = session.getMapper(PoolCatalogMapper.class);
-            for (var pool : pools) mapper.upsert(pool);
+            if (!pools.isEmpty()) mapper.upsertPage(pools);
             if (session.getMapper(GraphImportProgressMapper.class).advance(previous, next) != 1) {
                 throw new SQLException("Graph import progress changed by another process");
             }

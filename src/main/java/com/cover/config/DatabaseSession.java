@@ -47,6 +47,7 @@ public final class DatabaseSession {
             configuration.addMapper(LiquidityScanProgressMapper.class);
             configuration.addMapper(LiveScanMapper.class);
             configuration.addMapper(LiquidityValuationMapper.class);
+            configuration.addMapper(FactoryMonitorConfigMapper.class);
             factory = new MybatisSqlSessionFactoryBuilder().build(configuration);
         }
         // A session owns one JDBC connection. Services explicitly commit related writes together.

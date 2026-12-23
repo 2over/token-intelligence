@@ -58,7 +58,7 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
                     processPending();
                 } catch (Exception e) {
                     if (e instanceof InterruptedException) throw (InterruptedException) e;
-                    System.err.println("[USD估值] 暂时失败，稍后重试：" + e.getMessage());
+                    System.err.println("[BSC 共享][USD估值] 暂时失败，稍后重试：" + e.getMessage());
                 }
                 Thread.sleep(15_000);
             }
@@ -78,14 +78,18 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
             for (var task : mapper.pending()) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 LiquidityValuation valuation = value(task, rpc);
+                valuation.setFactoryName(task.getDexName());
                 try {
                     mapper.upsert(valuation);
                     db.commit();
                 } catch (RuntimeException e) {
                     db.rollback();
+                    System.err.printf("[%s][USD估值入库失败] pool=%s block=%d tx=%s: %s%n",
+                            task.getDexName(), task.getPool(), task.getBlockNumber(), task.getTxHash(), e.getMessage());
                     throw e;
                 }
-                System.out.printf("[USD估值] %s pool=%s block=%d USD=%s 状态=%s 说明=%s%n",
+                System.out.printf("[%s][USD估值] %s pool=%s block=%d USD=%s 状态=%s 说明=%s%n",
+                        task.getDexName(),
                         "MINT".equals(task.getEventType()) ? "注入流动性" : "撤销流动性",
                         task.getPool(), task.getBlockNumber(),
                         valuation.getTotalUsd() == null ? "待估值" : valuation.getTotalUsd().stripTrailingZeros().toPlainString(),
@@ -113,14 +117,16 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
             BigDecimal total = complete ? fit(usd0.add(usd1), 4) : null;
             String message = complete ? "按事件时间附近的外部历史价格估算"
                     : "缺少可靠历史价格或代币精度，已知的一侧金额已保存";
-            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(), timestamp,
+            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(),
+                    task.getToken0(), task.getToken1(), timestamp,
                     storedUsd(price0), storedUsd(price1), storedUsd(usd0), storedUsd(usd1),
                     total, complete ? "VALUED" : "PENDING_PRICE",
                     auditData(data), message, complete ? null : LocalDateTime.now().plusMinutes(15), null, null);
         } catch (IOException | RuntimeException e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             if (message.length() > 500) message = message.substring(0, 500);
-            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(), timestamp,
+            return new LiquidityValuation(null, task.getChainId(), task.getTxHash(), task.getLogIndex(),
+                    task.getToken0(), task.getToken1(), timestamp,
                     null, null, null, null, null, "RETRY", data == null ? null : auditData(data),
                     message, LocalDateTime.now().plusMinutes(15), null, null);
         }
