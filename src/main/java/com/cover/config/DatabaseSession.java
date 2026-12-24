@@ -44,7 +44,6 @@ public final class DatabaseSession {
             configuration.addMapper(FactoryScanProgressMapper.class);
             configuration.addMapper(GraphImportProgressMapper.class);
             configuration.addMapper(LiquidityMapper.class);
-            configuration.addMapper(LiquidityScanProgressMapper.class);
             configuration.addMapper(LiveScanMapper.class);
             configuration.addMapper(LiquidityValuationMapper.class);
             configuration.addMapper(FactoryMonitorConfigMapper.class);

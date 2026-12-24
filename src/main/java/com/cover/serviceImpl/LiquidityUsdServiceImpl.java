@@ -29,6 +29,10 @@ import java.util.Map;
 public final class LiquidityUsdServiceImpl implements LiquidityValuationService {
     private static final BigDecimal MIN_CONFIDENCE = new BigDecimal("0.90");
     private static final long MAX_PRICE_AGE_SECONDS = 1_800;
+    private static final int EVENT_WINDOW = 2_000;
+    private static final int BATCH_SIZE = 20;
+    private long lastEventId;
+    private long lastRecheck = System.nanoTime();
     private final String rpcUrl;
     private final ObjectMapper json = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
@@ -75,7 +79,21 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
         try (var db = DatabaseSession.open()) {
             DatabaseSchema.initialize(db);
             var mapper = db.getMapper(LiquidityValuationMapper.class);
-            for (var task : mapper.pending()) {
+            var retries = mapper.dueRetries();
+            long maxId = mapper.maxEventId();
+            // Revisit older IDs periodically for late commits or previously unavailable pool metadata.
+            if (lastEventId >= maxId && System.nanoTime() - lastRecheck >= Duration.ofHours(1).toNanos()) {
+                lastEventId = 0;
+                lastRecheck = System.nanoTime();
+            }
+            int limit = BATCH_SIZE - retries.size();
+            long endId = Math.min(maxId, lastEventId + EVENT_WINDOW);
+            var fresh = mapper.pending(lastEventId, endId, limit);
+            // Do not hold a long-running read transaction across external price requests.
+            db.commit(true);
+            var tasks = new java.util.ArrayList<>(retries);
+            tasks.addAll(fresh);
+            for (var task : tasks) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 LiquidityValuation valuation = value(task, rpc);
                 valuation.setFactoryName(task.getDexName());
@@ -96,6 +114,8 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
                         valuation.getStatus(), valuation.getMessage());
                 Thread.sleep(1_000);
             }
+            // Never advance over an unprocessed task. Failed batches are retried from the same window.
+            lastEventId = fresh.size() == limit ? fresh.get(fresh.size() - 1).getEventId() : endId;
         } finally {
             rpc.shutdown();
         }

@@ -4,6 +4,7 @@ import java.math.BigInteger;
 
 /** Confirmed liquidity event joined to its pool's two token addresses. */
 public class LiquidityValuationTask {
+    private long eventId;
     private long chainId;
 
     private long blockNumber;
@@ -58,6 +59,14 @@ public class LiquidityValuationTask {
 
     public long getChainId() {
         return chainId;
+    }
+
+    public long getEventId() {
+        return eventId;
+    }
+
+    public void setEventId(long eventId) {
+        this.eventId = eventId;
     }
 
     public void setChainId(long chainId) {

@@ -8,20 +8,49 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface LiquidityValuationMapper extends BaseMapper<LiquidityValuation> {
-    @Select("""
-            SELECT e.chain_id, e.block_number, e.block_hash, e.tx_hash, e.log_index, e.pool, e.event_type,
+    String TASK_FIELDS = """
+            SELECT /*+ MAX_EXECUTION_TIME(15000) */ e.id AS event_id, e.chain_id, e.block_number,
+                   e.block_hash, e.tx_hash, e.log_index, e.pool, e.event_type,
                    e.amount0, e.amount1, p.token0, p.token1,
                    COALESCE(NULLIF(c.dex_name, ''), p.factory) AS dex_name
-            FROM uniswap_v3_liquidity_events e
+            """;
+    String POOL_JOIN = """
             JOIN uniswap_v3_pool_catalog p ON p.chain_id=e.chain_id AND p.pool=e.pool
             LEFT JOIN v3_factory_monitor_config c ON c.chain_id=p.chain_id AND c.factory=p.factory
+            """;
+
+    @Select("SELECT COALESCE(MAX(id),0) FROM uniswap_v3_liquidity_events")
+    long maxEventId();
+
+    @Select(TASK_FIELDS + """
+            FROM uniswap_v3_liquidity_events e FORCE INDEX (PRIMARY)
+            """ + POOL_JOIN + """
             LEFT JOIN uniswap_v3_liquidity_valuation v
               ON v.chain_id=e.chain_id AND v.tx_hash=e.tx_hash AND v.log_index=e.log_index
-            WHERE e.chain_id=56 AND (v.id IS NULL OR (v.status!='VALUED' AND v.next_retry_time<=CURRENT_TIMESTAMP(3)))
-            ORDER BY e.block_number, e.log_index
-            LIMIT 20
+            WHERE e.chain_id=56 AND e.id>#{afterId} AND e.id<=#{endId} AND v.id IS NULL
+            ORDER BY e.id LIMIT #{limit}
             """)
-    List<LiquidityValuationTask> pending();
+    List<LiquidityValuationTask> pending(@Param("afterId") long afterId, @Param("endId") long endId,
+                                        @Param("limit") int limit);
+
+    @Select(TASK_FIELDS + """
+            FROM (
+                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_valuation_retry)
+                 WHERE chain_id=56 AND status='PENDING_PRICE' AND next_retry_time<=CURRENT_TIMESTAMP(3)
+                 ORDER BY next_retry_time, id LIMIT 5)
+                UNION ALL
+                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_valuation_retry)
+                 WHERE chain_id=56 AND status='RETRY' AND next_retry_time<=CURRENT_TIMESTAMP(3)
+                 ORDER BY next_retry_time, id LIMIT 5)
+                ORDER BY next_retry_time, id LIMIT 5
+            ) due
+            JOIN uniswap_v3_liquidity_valuation v ON v.id=due.id
+            JOIN uniswap_v3_liquidity_events e
+              ON e.chain_id=v.chain_id AND e.tx_hash=v.tx_hash AND e.log_index=v.log_index
+            """ + POOL_JOIN + """
+            ORDER BY due.next_retry_time, due.id
+            """)
+    List<LiquidityValuationTask> dueRetries();
 
     @Insert("""
             INSERT INTO uniswap_v3_liquidity_valuation

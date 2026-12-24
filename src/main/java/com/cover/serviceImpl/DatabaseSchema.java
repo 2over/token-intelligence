@@ -27,7 +27,7 @@ final class DatabaseSchema {
         }
         List<String> tables = List.of("uniswap_v3_pool_created", "uniswap_v3_scan_progress",
                 "uniswap_v3_pool_catalog", "uniswap_v3_graph_import_progress", "uniswap_v3_liquidity_events",
-                "uniswap_v3_liquidity_scan_progress", "uniswap_v3_live_scan_progress",
+                "uniswap_v3_live_scan_progress",
                 "uniswap_v3_liquidity_valuation");
         // Old tables are migrated before schema.sql runs its catalog backfill.
         for (String table : tables) {
@@ -75,6 +75,8 @@ final class DatabaseSchema {
         run(session, "/db/liquidity-valuation-token-backfill.sql");
         run(session, "/db/factory-name-backfill.sql");
         run(session, "/db/factory-name-views.sql");
+        // The replacement view must be created before retiring the old per-pool cursor table.
+        run(session, "/db/retire-liquidity-scan-progress.sql");
         session.commit(true);
         initialized = true;
     }

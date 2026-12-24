@@ -1,4 +1,5 @@
 target/
+/backups/
 /logs/
 /application.pid
 /.deploy.lock

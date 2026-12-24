@@ -100,18 +100,6 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_events (
                         INDEX by_pool_block (chain_id, pool, block_number)
                     ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_scan_progress (
-                        id BIGINT NOT NULL AUTO_INCREMENT,
-                        chain_id BIGINT NOT NULL, pool CHAR(42) NOT NULL, factory_name VARCHAR(64) NULL,
-                        next_block BIGINT NOT NULL,
-                        create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-                        update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-                        PRIMARY KEY (id),
-                        UNIQUE KEY uk_liquidity_scan (chain_id, pool)
-                    ) ENGINE=InnoDB;
-
-
-
 CREATE TABLE IF NOT EXISTS uniswap_v3_live_scan_progress (
                         id BIGINT NOT NULL AUTO_INCREMENT,
                         chain_id BIGINT NOT NULL, factory CHAR(42) NOT NULL, factory_name VARCHAR(64) NULL,

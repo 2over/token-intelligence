@@ -45,4 +45,14 @@ public interface PoolCatalogMapper extends BaseMapper<PoolCatalog> {
             """)
     List<PoolCatalog> findPools(@Param("chainId") long chainId, @Param("factory") String factory);
 
+    @Select("""
+            SELECT pool, created_block
+            FROM uniswap_v3_pool_catalog
+            WHERE chain_id=#{chainId} AND factory=#{factory} AND pool > #{after}
+            ORDER BY pool
+            LIMIT #{limit}
+            """)
+    List<PoolCatalog> findPoolHeightsPage(@Param("chainId") long chainId, @Param("factory") String factory,
+                                         @Param("after") String after, @Param("limit") int limit);
+
 }

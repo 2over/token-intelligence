@@ -7,8 +7,8 @@ CREATE OR REPLACE VIEW uniswap_v3_pool_liquidity_status AS
                            COALESCE(NULLIF(c.dex_name, ''), p.factory_name, p.factory) AS factory_name
                     FROM uniswap_v3_pool_catalog p
                     LEFT JOIN v3_factory_monitor_config c ON c.chain_id=p.chain_id AND c.factory=p.factory
-                    LEFT JOIN uniswap_v3_liquidity_scan_progress s
-                        ON s.chain_id=p.chain_id AND s.pool=p.pool
+                    LEFT JOIN uniswap_v3_live_scan_progress s
+                        ON s.chain_id=p.chain_id AND s.factory=p.factory
                     LEFT JOIN (
                         SELECT chain_id, pool,
                                MAX(event_type='MINT' AND liquidity>0) AS has_added_liquidity,

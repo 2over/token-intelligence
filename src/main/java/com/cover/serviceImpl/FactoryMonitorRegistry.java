@@ -2,6 +2,7 @@ package com.cover.serviceImpl;
 
 import com.cover.entity.FactoryMonitorConfig;
 import com.cover.entity.LiveScanProgress;
+import com.cover.config.DatabaseSession;
 import com.cover.mapper.FactoryMonitorConfigMapper;
 import com.cover.mapper.LiveScanMapper;
 import org.apache.ibatis.session.SqlSession;
@@ -18,9 +19,11 @@ final class FactoryMonitorRegistry implements AutoCloseable {
     private final LiveScanStore scans = new LiveScanStore();
     private final PoolCatalogStore catalog = new PoolCatalogStore();
     private final ExecutorService importer = Executors.newSingleThreadExecutor();
+    private final ExecutorService catalogLoader = Executors.newSingleThreadExecutor();
     // Only the scanning thread changes the registry; the WS callback reads this snapshot.
     private volatile Map<String, State> active = Map.of();
     private final Map<String, HistoryJob> jobs = new HashMap<>();
+    private final Map<String, CatalogJob> catalogJobs = new HashMap<>();
 
     FactoryMonitorRegistry(long chainId, String rpcUrl) {
         this.chainId = chainId;
@@ -61,8 +64,9 @@ final class FactoryMonitorRegistry implements AutoCloseable {
             if (progress == null) {
                 progress = scans.getOrCreate(db, chainId, factory, start);
             }
-            state = new State(factory, name, progress,
-                    new ConcurrentHashMap<>(catalog.loadPoolHeights(db, chainId, factory)));
+            Map<String, Long> known = loadCatalog(factory, name, progress.getNextBlock());
+            if (known == null) continue;
+            state = new State(factory, name, progress, known);
             next.put(factory, state);
             System.out.printf("[%s][监听启用] factory=%s, 监控池数量=%d, next=%d%n",
                     state.name, factory, state.known.size(), progress.getNextBlock());
@@ -78,6 +82,46 @@ final class FactoryMonitorRegistry implements AutoCloseable {
             entry.getValue().future.cancel(true);
             return true;
         });
+        catalogJobs.entrySet().removeIf(entry -> {
+            if (enabled.contains(entry.getKey())) return false;
+            entry.getValue().future.cancel(true);
+            return true;
+        });
+    }
+
+    private Map<String, Long> loadCatalog(String factory, String name, long nextBlock) {
+        CatalogJob job = catalogJobs.get(factory);
+        // If another scanner advanced this Factory while the catalog was being loaded,
+        // discard the old snapshot; the new catalog must cover at least its current cursor.
+        if (job != null && job.nextBlock != nextBlock) {
+            job.future.cancel(true);
+            catalogJobs.remove(factory);
+            System.err.printf("[%s][池目录加载] 扫描断点已变化，重新加载池目录%n", name);
+            job = null;
+        }
+        if (job == null) {
+            System.out.printf("[%s][池目录加载] 后台任务已提交，断点=%d%n", name, nextBlock);
+            Future<Map<String, Long>> future = catalogLoader.submit(() -> {
+                try (var session = DatabaseSession.open()) {
+                    System.out.printf("[%s][池目录加载] 开始分页加载%n", name);
+                    Map<String, Long> pools = catalog.loadPoolHeights(session, chainId, factory, name);
+                    session.commit(true);
+                    return pools;
+                }
+            });
+            catalogJobs.put(factory, new CatalogJob(nextBlock, future));
+            return null;
+        }
+        if (!job.future.isDone()) return null;
+        catalogJobs.remove(factory);
+        try {
+            return job.future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | CancellationException e) {
+            System.err.printf("[%s][池目录加载] 失败，下次配置刷新时重试: %s%n", name, e.getMessage());
+        }
+        return null;
     }
 
     private Long historyStart(FactoryMonitorConfig config, String factory, LiveScanMapper progressMapper) {
@@ -135,7 +179,10 @@ final class FactoryMonitorRegistry implements AutoCloseable {
         return null;
     }
 
-    @Override public void close() { importer.shutdownNow(); }
+    @Override public void close() {
+        importer.shutdownNow();
+        catalogLoader.shutdownNow();
+    }
 
     static final class State {
         final String factory;
@@ -152,4 +199,5 @@ final class FactoryMonitorRegistry implements AutoCloseable {
     }
 
     private record HistoryJob(String signature, Future<Long> future, long started) {}
+    private record CatalogJob(long nextBlock, Future<Map<String, Long>> future) {}
 }
