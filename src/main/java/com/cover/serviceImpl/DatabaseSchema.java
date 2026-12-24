@@ -48,14 +48,10 @@ final class DatabaseSchema {
             }
         }
         run(session, "/db/schema.sql");
-        boolean poolLookupIndexExists = false;
-        try (var indexes = session.getConnection().getMetaData().getIndexInfo(
-                session.getConnection().getCatalog(), null, "uniswap_v3_pool_catalog", false, false)) {
-            while (indexes.next()) {
-                if ("by_chain_pool".equalsIgnoreCase(indexes.getString("INDEX_NAME"))) poolLookupIndexExists = true;
-            }
-        }
-        if (!poolLookupIndexExists) run(session, "/db/pool-catalog-chain-pool-index.sql");
+        ensureIndex(session, "uniswap_v3_pool_catalog", "by_chain_pool", "/db/pool-catalog-chain-pool-index.sql");
+        ensureIndex(session, "uniswap_v3_liquidity_valuation", "by_chain_valuation_retry",
+                "/db/valuation-chain-retry-index.sql");
+        ensureIndex(session, "uniswap_v3_liquidity_events", "by_chain_block_log", "/db/liquidity-chain-block-index.sql");
         boolean migrateUsdScale = false;
         var valuationFields = new HashSet<String>();
         try (var columns = session.getConnection().getMetaData().getColumns(
@@ -79,6 +75,16 @@ final class DatabaseSchema {
         run(session, "/db/retire-liquidity-scan-progress.sql");
         session.commit(true);
         initialized = true;
+    }
+
+    private static void ensureIndex(SqlSession session, String table, String name, String resource) throws SQLException {
+        var connection = session.getConnection();
+        try (var indexes = connection.getMetaData().getIndexInfo(connection.getCatalog(), null, table, false, false)) {
+            while (indexes.next()) {
+                if (name.equalsIgnoreCase(indexes.getString("INDEX_NAME"))) return;
+            }
+        }
+        run(session, resource);
     }
 
     private static void run(SqlSession session, String resource) throws SQLException {

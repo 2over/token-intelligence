@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_valuation (
     update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY (id),
     UNIQUE KEY uk_liquidity_valuation (chain_id, tx_hash, log_index),
-    INDEX by_valuation_retry (status, next_retry_time)
+    INDEX by_valuation_retry (status, next_retry_time),
+    INDEX by_chain_valuation_retry (chain_id, status, next_retry_time, id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS uniswap_v3_scan_progress (
@@ -97,7 +98,8 @@ CREATE TABLE IF NOT EXISTS uniswap_v3_liquidity_events (
                         update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                         PRIMARY KEY (id),
                         UNIQUE KEY uk_liquidity_log (chain_id, tx_hash, log_index),
-                        INDEX by_pool_block (chain_id, pool, block_number)
+                        INDEX by_pool_block (chain_id, pool, block_number),
+                        INDEX by_chain_block_log (chain_id, block_number, log_index)
                     ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS uniswap_v3_live_scan_progress (

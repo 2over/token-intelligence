@@ -35,11 +35,11 @@ public interface LiquidityValuationMapper extends BaseMapper<LiquidityValuation>
 
     @Select(TASK_FIELDS + """
             FROM (
-                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_valuation_retry)
+                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_chain_valuation_retry)
                  WHERE chain_id=56 AND status='PENDING_PRICE' AND next_retry_time<=CURRENT_TIMESTAMP(3)
                  ORDER BY next_retry_time, id LIMIT 5)
                 UNION ALL
-                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_valuation_retry)
+                (SELECT id, next_retry_time FROM uniswap_v3_liquidity_valuation FORCE INDEX (by_chain_valuation_retry)
                  WHERE chain_id=56 AND status='RETRY' AND next_retry_time<=CURRENT_TIMESTAMP(3)
                  ORDER BY next_retry_time, id LIMIT 5)
                 ORDER BY next_retry_time, id LIMIT 5
