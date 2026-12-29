@@ -21,6 +21,9 @@ public interface FactoryMonitorConfigMapper extends BaseMapper<FactoryMonitorCon
             """)
     FactoryMonitorConfig find(@Param("chainId") long chainId, @Param("factory") String factory);
 
+    @Select("SELECT IS_USED_LOCK(#{name})")
+    Long historyLockOwner(@Param("name") String name);
+
     @Select("SELECT GET_LOCK(#{name}, 0)")
     Integer acquireHistoryLock(@Param("name") String name);
 

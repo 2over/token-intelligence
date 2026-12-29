@@ -15,6 +15,7 @@ import java.util.concurrent.*;
 final class FactoryMonitorRegistry implements AutoCloseable {
     private static final long HISTORY_RETRY_MS = 60_000;
     private final long chainId;
+    private final String selectedFactory;
     private final String rpcUrl;
     private final LiveScanStore scans = new LiveScanStore();
     private final PoolCatalogStore catalog = new PoolCatalogStore();
@@ -25,9 +26,10 @@ final class FactoryMonitorRegistry implements AutoCloseable {
     private final Map<String, HistoryJob> jobs = new HashMap<>();
     private final Map<String, CatalogJob> catalogJobs = new HashMap<>();
 
-    FactoryMonitorRegistry(long chainId, String rpcUrl) {
+    FactoryMonitorRegistry(long chainId, String rpcUrl, String selectedFactory) {
         this.chainId = chainId;
         this.rpcUrl = rpcUrl;
+        this.selectedFactory = selectedFactory;
     }
 
     Collection<State> states() { return active.values(); }
@@ -40,6 +42,7 @@ final class FactoryMonitorRegistry implements AutoCloseable {
         var progressMapper = db.getMapper(LiveScanMapper.class);
         for (var config : configs) {
             String factory = config.getFactory().toLowerCase(Locale.ROOT);
+            if (selectedFactory != null && !selectedFactory.equals(factory)) continue;
             String name = config.getDexName() == null || config.getDexName().isBlank() ? factory : config.getDexName();
             if (!factory.matches("0x[0-9a-f]{40}") || config.getStartBlock() < -1) {
                 System.err.printf("[%s][监听配置] 无效 Factory 或起始高度: %s%n", name, config.getFactory());

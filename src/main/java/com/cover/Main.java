@@ -8,6 +8,7 @@ import com.cover.serviceImpl.WebSocketMonitorServiceImpl;
 import com.cover.service.LiquidityValuationService;
 import com.cover.serviceImpl.LiquidityUsdServiceImpl;
 import com.cover.serviceImpl.ConfiguredPoolHistoryServiceImpl;
+import java.util.Locale;
 
 public final class Main {
     // Set true to refresh the historical pool catalog.
@@ -34,14 +35,20 @@ public final class Main {
     private Main() {}
 
     public static void main(String[] args) throws Exception {
+        String factory = null;
         if (args.length != 0) {
-            if (args.length == 2 && "--history-only".equals(args[0])) {
-                new ConfiguredPoolHistoryServiceImpl(CHAIN_ID, args[1], RPC_URL).replay();
+            if (args.length != 2 || !args[1].matches("(?i)0x[0-9a-f]{40}")
+                    || !("--history-only".equals(args[0]) || "--factory".equals(args[0]))) {
+                throw new IllegalArgumentException("用法: --factory <Factory 地址> 或 --history-only <Factory 地址>，无参数监听所有已启用的 Factory");
+            }
+            factory = args[1].toLowerCase(Locale.ROOT);
+            if ("--history-only".equals(args[0])) {
+                new ConfiguredPoolHistoryServiceImpl(CHAIN_ID, factory, RPC_URL).replay();
                 return;
             }
-            throw new IllegalArgumentException("用法: --history-only <Factory 合约地址>，不传参数启动实时监听");
+            WebSocketMonitorServiceImpl.checkFactory(CHAIN_ID, factory);
         }
-        if (HISTORY_REPLAY) {
+        if (factory == null && HISTORY_REPLAY) {
             PoolHistoryService historyService = switch (HISTORY_SOURCE) {
                 case "GRAPH" -> new GraphPoolHistoryServiceImpl(
                         CHAIN_ID, FACTORY, GRAPH_SUBGRAPH_ID, RPC_URL, GRAPH_PAGE_SIZE,
@@ -55,8 +62,8 @@ public final class Main {
         }
         MonitorService monitorService = new WebSocketMonitorServiceImpl(CHAIN_ID, WS_RPC_URL, RPC_URL,
                         BLOCKS_PER_QUERY, CATCHUP_REQUEST_INTERVAL_MS,
-                        FINALIZED_POLL_MS, CATCHUP_CONCURRENCY);
-        try (LiquidityValuationService valuation = new LiquidityUsdServiceImpl(RPC_URL)) {
+                        FINALIZED_POLL_MS, CATCHUP_CONCURRENCY, factory);
+        try (LiquidityValuationService valuation = new LiquidityUsdServiceImpl(RPC_URL, factory)) {
             valuation.start();
             monitorService.monitor();
         }

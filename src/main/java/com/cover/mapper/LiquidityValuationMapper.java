@@ -22,16 +22,34 @@ public interface LiquidityValuationMapper extends BaseMapper<LiquidityValuation>
     @Select("SELECT COALESCE(MAX(id),0) FROM uniswap_v3_liquidity_events")
     long maxEventId();
 
-    @Select(TASK_FIELDS + """
+    String PENDING = TASK_FIELDS + """
             FROM uniswap_v3_liquidity_events e FORCE INDEX (PRIMARY)
             """ + POOL_JOIN + """
             LEFT JOIN uniswap_v3_liquidity_valuation v
               ON v.chain_id=e.chain_id AND v.tx_hash=e.tx_hash AND v.log_index=e.log_index
             WHERE e.chain_id=56 AND e.id>#{afterId} AND e.id<=#{endId} AND v.id IS NULL
-            ORDER BY e.id LIMIT #{limit}
-            """)
+            """;
+    String FACTORY_FILTER = " AND p.factory=#{factory} AND c.enabled=1 ";
+    String PENDING_ORDER = " ORDER BY e.id LIMIT #{limit}";
+
+    @Select(PENDING + PENDING_ORDER)
     List<LiquidityValuationTask> pending(@Param("afterId") long afterId, @Param("endId") long endId,
                                         @Param("limit") int limit);
+
+    @Select(PENDING + FACTORY_FILTER + PENDING_ORDER)
+    List<LiquidityValuationTask> pendingForFactory(@Param("afterId") long afterId, @Param("endId") long endId,
+                                                  @Param("limit") int limit, @Param("factory") String factory);
+
+    // Filter before LIMIT so retries belonging to other factories cannot starve the selected one.
+    @Select(TASK_FIELDS + """
+            FROM uniswap_v3_liquidity_valuation v FORCE INDEX (by_chain_valuation_retry)
+            JOIN uniswap_v3_liquidity_events e
+              ON e.chain_id=v.chain_id AND e.tx_hash=v.tx_hash AND e.log_index=v.log_index
+            """ + POOL_JOIN + """
+            WHERE v.chain_id=56 AND v.status IN ('PENDING_PRICE','RETRY')
+              AND v.next_retry_time<=CURRENT_TIMESTAMP(3)
+            """ + FACTORY_FILTER + " ORDER BY v.next_retry_time, v.id LIMIT 5")
+    List<LiquidityValuationTask> dueRetriesForFactory(@Param("factory") String factory);
 
     @Select(TASK_FIELDS + """
             FROM (

@@ -13,6 +13,8 @@ class MultiFactoryMonitorTest {
     private static final String PANCAKE = "0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865";
     private static final String UNI_POOL = "0x" + "11".repeat(20);
     private static final String PANCAKE_POOL = "0x" + "22".repeat(20);
+    private static final String SUSHI = "0x126555dd55a39328f69400d6ae4f782bd4c34abb";
+    private static final String SUSHI_POOL = "0x" + "44".repeat(20);
     private static final String OTHER_POOL = "0x" + "33".repeat(20);
 
     @Test
@@ -22,9 +24,23 @@ class MultiFactoryMonitorTest {
         // Factory logs and liquidity events are ordered by block and log index by the reader.
         List<Log> logs = List.of(created(UNI, UNI_POOL, 100, 1), mint(UNI_POOL, 100, 2),
                 created(PANCAKE, PANCAKE_POOL, 101, 1), mint(PANCAKE_POOL, 101, 2),
-                mint(OTHER_POOL, 101, 3), mint(UNI_POOL, 102, 1), mint(PANCAKE_POOL, 102, 2));
+                mint(OTHER_POOL, 101, 3), mint(UNI_POOL, 102, 1), mint(PANCAKE_POOL, 102, 2),
+                created(SUSHI, SUSHI_POOL, 102, 3), mint(SUSHI_POOL, 102, 4),
+                log(SUSHI_POOL, 103, 1, List.of(EventDecoder.BURN_TOPIC,
+                        "0x" + word(1), "0x" + word(0), "0x" + word(10)),
+                        "0x" + word(100) + word(200) + word(300)));
         var uni = monitor.decodeBatch(logs, UNI, Map.of(), 100);
         var pancake = monitor.decodeBatch(logs, PANCAKE, Map.of(), 101);
+        var sushi = monitor.decodeBatch(logs, SUSHI, Map.of(), 102);
+        assertEquals(1, sushi.pools().size());
+        assertEquals(SUSHI, sushi.pools().get(0).getFactory());
+        assertEquals(SUSHI_POOL, sushi.pools().get(0).getPool());
+        assertEquals(List.of("MINT", "BURN"), sushi.events().stream().map(e -> e.getEventType()).toList());
+        assertTrue(sushi.events().stream().allMatch(event -> SUSHI_POOL.equals(event.getPool())));
+        var sushiResumed = monitor.decodeBatch(logs, SUSHI, Map.of(SUSHI_POOL, 102L), 103);
+        assertTrue(sushiResumed.pools().isEmpty());
+        assertEquals(1, sushiResumed.events().size());
+        assertEquals("BURN", sushiResumed.events().get(0).getEventType());
         assertEquals(UNI, uni.pools().get(0).getFactory());
         assertEquals(PANCAKE, pancake.pools().get(0).getFactory());
         assertEquals(2, uni.events().size());

@@ -3,6 +3,7 @@ package com.cover.serviceImpl;
 import com.cover.entity.LiquidityEvent;
 import com.cover.entity.PoolCreated;
 import com.cover.config.DatabaseSession;
+import com.cover.mapper.FactoryMonitorConfigMapper;
 
 
 import com.cover.service.MonitorService;
@@ -39,6 +40,7 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     private static final List<String> TOPICS = List.of(EventDecoder.POOL_CREATED_TOPIC,
             EventDecoder.MINT_TOPIC, EventDecoder.BURN_TOPIC);
     private final long chainId;
+    private final String factory;
     private final String wsUrl;
     private final String rpcUrl;
     private final int blocksPerQuery;
@@ -51,11 +53,18 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
     public WebSocketMonitorServiceImpl(long chainId, String wsUrl, String rpcUrl,
                                        int blocksPerQuery, long rpcIntervalMs,
                                        long finalizedPollMs, int catchupConcurrency) {
+        this(chainId, wsUrl, rpcUrl, blocksPerQuery, rpcIntervalMs, finalizedPollMs, catchupConcurrency, null);
+    }
+
+    public WebSocketMonitorServiceImpl(long chainId, String wsUrl, String rpcUrl,
+                                       int blocksPerQuery, long rpcIntervalMs,
+                                       long finalizedPollMs, int catchupConcurrency, String factory) {
         if (blocksPerQuery <= 0 || rpcIntervalMs < 0 || finalizedPollMs < 1
                 || catchupConcurrency < 1 || catchupConcurrency > 16) {
             throw new IllegalArgumentException("Invalid realtime monitor configuration");
         }
         this.chainId = chainId;
+        this.factory = factory;
         this.wsUrl = wsUrl;
         this.rpcUrl = rpcUrl;
         this.blocksPerQuery = blocksPerQuery;
@@ -64,13 +73,28 @@ public final class WebSocketMonitorServiceImpl implements MonitorService {
         this.catchupConcurrency = catchupConcurrency;
     }
 
+    public static void checkFactory(long chainId, String factory) throws Exception {
+        try (var db = DatabaseSession.open()) {
+            var mapper = db.getMapper(FactoryMonitorConfigMapper.class);
+            if (mapper.historyLockOwner(FactoryHistoryLock.name(chainId, factory)) != null) {
+                throw new IllegalStateException("此数据库已有该 Factory 的历史导入任务，请使用独立数据库: " + factory);
+            }
+            DatabaseSchema.initialize(db);
+            var config = mapper.find(chainId, factory);
+            if (config == null || !config.isEnabled()) {
+                throw new IllegalArgumentException("Factory 未配置或未启用: " + factory);
+            }
+            System.out.printf("[%s][单 Factory 监听] factory=%s%n", config.getDexName(), factory);
+        }
+    }
+
     @Override
     public void monitor() throws Exception {
         HttpService service = new HttpService(rpcUrl);
         Web3j rpc = Web3j.build(service);
         ExecutorService fetchers = Executors.newFixedThreadPool(catchupConcurrency);
         try (SqlSession db = DatabaseSession.open();
-             var registry = new FactoryMonitorRegistry(chainId, rpcUrl)) {
+             var registry = new FactoryMonitorRegistry(chainId, rpcUrl, factory)) {
             var id = rpc.ethChainId().send();
             if (id.hasError() || id.getResult() == null || id.getChainId().longValueExact() != chainId) {
                 throw new IOException("HTTP RPC must be on chain " + chainId);

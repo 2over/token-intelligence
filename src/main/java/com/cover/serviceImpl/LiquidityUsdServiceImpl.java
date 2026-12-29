@@ -34,6 +34,7 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
     private long lastEventId;
     private long lastRecheck = System.nanoTime();
     private final String rpcUrl;
+    private final String factory;
     private final ObjectMapper json = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
@@ -43,7 +44,12 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
     private volatile boolean running;
 
     public LiquidityUsdServiceImpl(String rpcUrl) {
+        this(rpcUrl, null);
+    }
+
+    public LiquidityUsdServiceImpl(String rpcUrl, String factory) {
         this.rpcUrl = rpcUrl;
+        this.factory = factory;
     }
 
     @Override
@@ -79,7 +85,7 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
         try (var db = DatabaseSession.open()) {
             DatabaseSchema.initialize(db);
             var mapper = db.getMapper(LiquidityValuationMapper.class);
-            var retries = mapper.dueRetries();
+            var retries = factory == null ? mapper.dueRetries() : mapper.dueRetriesForFactory(factory);
             long maxId = mapper.maxEventId();
             // Revisit older IDs periodically for late commits or previously unavailable pool metadata.
             if (lastEventId >= maxId && System.nanoTime() - lastRecheck >= Duration.ofHours(1).toNanos()) {
@@ -88,7 +94,8 @@ public final class LiquidityUsdServiceImpl implements LiquidityValuationService 
             }
             int limit = BATCH_SIZE - retries.size();
             long endId = Math.min(maxId, lastEventId + EVENT_WINDOW);
-            var fresh = mapper.pending(lastEventId, endId, limit);
+            var fresh = factory == null ? mapper.pending(lastEventId, endId, limit)
+                    : mapper.pendingForFactory(lastEventId, endId, limit, factory);
             // Do not hold a long-running read transaction across external price requests.
             db.commit(true);
             var tasks = new java.util.ArrayList<>(retries);
